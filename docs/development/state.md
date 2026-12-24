@@ -5,6 +5,14 @@
 
 ## Version
 
+**1.5.2** — built 2026-12-24. **Maintenance only; `src/cmdit.cyr` untouched.** Toolchain pin
+`6.7.18` → `6.7.24` and a full `cyrius lib sync --full --relock` (124 files, byte-identical to
+`6.7.24/lib`). Output is byte-identical (89 demo invocations, stdout, stderr and exit codes).
+Built on 6.7.24, `args_init` and `getenv` read the initial stack, so a tool parses with no `/proc`
+mounted and with no free file descriptor, where a 6.7.18 build gave `CMDIT_ERR_ARGV`. Every
+bench runs in 29–56% fewer instructions, and smoke is 185,080 → 153,552 B. No wall-clock
+numbers were taken: the host was saturated. **1086/1086**.
+
 **1.5.1** — built 2026-11-06. **Three consumer reports closed; append-only.**
 
 - **A tool with no verbs gets a working completion script** (owl). The first argument
@@ -235,9 +243,9 @@ CLI review (`agnosticos/docs/development/planning/cmdit.md`).
 
 ## Toolchain
 
-- **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`) — CI derives the
+- **Cyrius pin**: `6.7.24` (in `cyrius.cyml [package].cyrius`) — CI derives the
   toolchain from it, so there is no version to sync in the workflow YAML.
-- **Vendored `lib/`**: 113 files, exactly `6.7.18/lib` (`cyrius lib sync --full --relock`),
+- **Vendored `lib/`**: 124 files, exactly `6.7.24/lib` (`cyrius lib sync --full --relock`),
   hash-pinned in `cyrius.lock`. A drift in either direction warns on every build, and both
   warnings are currently silent.
 - **On a pin move**, run `cyrius lib sync --full --relock` *before* the first build. A build
@@ -330,26 +338,34 @@ CLI review (`agnosticos/docs/development/planning/cmdit.md`).
 
 ## Consumers
 
-Eight repos consume `dist/cmdit.cyr` via `[deps.cmdit]`. Pins are as read from each
-consumer's `cyrius.cyml` on 2026-10-14, except where a later date is given, and every one is
-on **≥ 1.2.4**, so all carry the 1.2.4 completion-injection fix.
+Thirteen repos consume `dist/cmdit.cyr` via `[deps.cmdit]`. Versions and pins are as read from
+each consumer's working tree on 2026-12-24. Every pin is **≥ 1.5.0**.
 
-- **stiva 3.0.22** — pinned `1.2.4`. The most demanding consumer (36 verbs) and the source
+- **stiva 3.2.0** — pinned `1.5.0`. The most demanding consumer (36 verbs) and the source
   of the 1.2.0/1.2.1/1.2.2 work: verb introspection + completions, the two
   completion-generator fixes, and the `--` forwarding + `verb_trailing_after` pair.
-- **kii 1.6.0** — pinned `1.2.5`. The first consumer and the faithful-extraction proof: it
+- **kii 2.7.0** — pinned `1.5.0`. The first consumer and the faithful-extraction proof: it
   dropped its hand-rolled flag-set on stdlib `flags` + `build_argv_array`.
-- **anuenue 1.4.0** — pinned `1.2.4`. The second worked migration, and the rich-help
+- **anuenue 1.5.2** — pinned `1.5.0`. The second worked migration, and the rich-help
   consumer that surfaced `cmdit_help_flags`.
-- **ifran 2.2.1** — pinned `1.2.5`.
-- **dig 0.4.1** — pinned `1.2.4`. Tier-3 from the adoption review.
-- **commandress 1.5.2** — pinned `1.5.0` (read 2026-11-06). Its 2026-11-06 audit filed D-05
-  and D-06, which became 1.5.1's `cmdit_continue_on_error` and C1 escaper.
-- **owl 1.6.1** — pinned `1.5.0` (read 2026-11-06). 23 flags with the automatic two, no verbs,
-  adopted at owl 1.6.0 from the Tier-3 list. It holds back `--completions` until it pins 1.5.1.
-- **sit 1.12.2** — pinned `1.4.0` (read 2026-10-28; it adopted cmdit at sit 1.9.0, after the
-  2026-10-14 read). Its `sit completions` prints `cmdit_completions` as is
-  (`src/main.cyr:258`), and its L11 report became 1.5.0.
+- **ifran 2.5.2** — pinned `1.5.1`.
+- **dig 0.5.2** — pinned `1.5.1`. Tier-3 from the adoption review.
+- **commandress 1.8.0** — pinned `1.5.1`. Its 2026-11-06 audit filed D-05 and D-06, which
+  became 1.5.1's `cmdit_continue_on_error` and C1 escaper; it now calls the first.
+- **owl 1.6.1** — pinned `1.5.0`. 23 flags with the automatic two, no verbs, adopted at owl
+  1.6.0 from the Tier-3 list. It holds back `--completions` until it pins 1.5.1 or later.
+- **sit 1.13.5** — pinned `1.5.1` (it adopted cmdit at sit 1.9.0). Its `sit completions` prints
+  `cmdit_completions` as is, and its L11 report became 1.5.0.
+- **bannermanor 1.10.0** — pinned `1.5.0`. Flags and positionals, no verbs.
+- **chakshu 0.12.1** — pinned `1.5.0`, adopted at chakshu 0.12.0. The main user of
+  `cmdit_reject_flag_value` (8 flags) and `cmdit_seen`.
+- **hapi 1.7.1** — pinned `1.5.0`. A verb tool (11 verbs), through `cmdit_dispatch_argv`.
+- **hoosh 3.0.1** — pinned `1.5.1`, as an optional dep. A verb tool (8 verbs), through the pure
+  `_argv` cores.
+- **vansh 0.2.0** — pinned `1.5.1`. One flag table, no verbs.
+
+anuenue, dig and ifran also set `path = "../cmdit"`, so a local build of theirs takes this
+working tree, not the tag.
 
 stiva and sit call `cmdit_completions`, each on a literal handle (`cmdit_new("stiva")`,
 `cmdit_new("sit")`). Neither was ever exposed to the 1.2.4 `argv[0]` injection.
@@ -357,33 +373,19 @@ stiva and sit call `cmdit_completions`, each on a literal handle (`cmdit_new("st
 ## Next
 
 v1.0.0 froze the API; 1.1–1.5 are all append-only on it. Every gap the 2026-10-14 survey
-pinned shipped in 1.3.x, 1.4.0 was the refactor and optimization sweep, and 1.5.1 closed
-the three reports filed since 1.5.0. **Nothing is open.** The [roadmap](roadmap.md)'s 1.5.x
+pinned shipped in 1.3.x, 1.4.0 was the refactor and optimization sweep, 1.5.1 closed the three
+reports filed since 1.5.0, and 1.5.2 is a toolchain refresh. **Nothing is open.** The [roadmap](roadmap.md)'s 1.5.x
 section is the intake: a consumer request or issue takes the next 1.5.x number, its report
 goes in [`issues/`](issues/), and a resolved one moves to [`issues/archived/`](issues/archived/).
 
 Open, in rough order:
 
-- **owl and commandress should re-pin to 1.5.1.** Each is waiting on it:
-  - owl adds `cmdit_enum(h, 0, "completions", 0, "bash|zsh|fish", …)` and one call. The note
-    in its `src/main.cyr` points at this repo's issue, which is now in `issues/archived/`.
-  - commandress calls `cmdit_continue_on_error(cli, 1)` and drops the note above
-    `cli_side_for`. Its C1 fix comes with the pin.
-- **The other re-pins are recommended, to 1.5.1.** They bring the misparse fixes, the audit
-  repairs, the token-naming error lines and 1.4.0's speed (a parse about 2× faster, `--help`
-  over 10×). None of the seven breaks. 1.4.0's output is byte-identical to 1.3.7's; it now
-  arrives in one write per call. A consumer on cyrius 6.7.12+ also reads a command line past
-  2 MiB whole (1.4.2).
-  - stiva and sit generate completions, and 1.5.0 is the fix sit reported: file names stay
-    whole in bash, and fish completes them at all. No test in either repo pins the old lines.
-  - stiva, ifran, commandress and dig call `cmdit_print_error`, so their stderr lines now
-    name the token; no test of theirs pins the old text.
-  - kii and anuenue's `cmdit_error` switches print their generic line for
-    `UNEXPECTED_VALUE` and `ARGV`; `cmdit_err_token` lets them name the token.
-  - stiva should re-pin first, for its marked `exec`. Its scripts change only by 1.3.7's fish
-    fix for a verb help ending in a backslash and 1.5.0's file lines, until it attaches verb
-    handles.
-
+- **owl should re-pin to 1.5.2**, for 1.5.1's verb-less scripts. It adds
+  `cmdit_enum(h, 0, "completions", 0, "bash|zsh|fish", …)` and one call. The note in its
+  `src/main.cyr` points at this repo's issue, which is now in `issues/archived/`.
+- **The other re-pins are optional.** 1.5.2's bundle is 1.5.1's code. A consumer gets the
+  smaller, faster build and the `/proc`-free argv by moving its own cyrius pin to 6.7.24,
+  whichever cmdit it pins. From 1.5.0, 1.5.1 adds the C1 escaper and `cmdit_continue_on_error`.
   The bundle compiles on pins as old as 6.6.2.
 - **Adoption notes are filed in the 18 hand-rolled candidates' roadmaps** (2026-10-14). Each
   is a site-by-site map from that repo's CLI code to cmdit calls. klug is not worth migrating.
@@ -395,7 +397,7 @@ Open, in rough order:
     phylax, agnova) and stop-at-positional as a blocker (shakti). shakti's note calls it
     blocked, but neither of its two cmdit blockers remains.
   - bannermanor, klug, shakti, yo, kriya and cyim also carry an "Update — cmdit 1.3.1".
-- **Tooling noise is at zero; keep it there.** Under 6.7.18, `cyrius audit` is clean on every
+- **Tooling noise is at zero; keep it there.** Under 6.7.24, `cyrius audit` is clean on every
   stage, and `fmt --check` / `lint` / `doc --check` are clean on all seven sources.
 - **v2 backlog** — see [`roadmap.md`](roadmap.md).
 

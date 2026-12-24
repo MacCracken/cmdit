@@ -25,16 +25,17 @@ its own side if it must.
 
 ## Adoption — demand-gated, not a forced sweep
 
-Adopted (`[deps.cmdit]`): kii, anuenue, stiva, ifran, dig, commandress, sit, owl. See
+Adopted (`[deps.cmdit]`): kii, anuenue, stiva, ifran, dig, commandress, sit, owl, bannermanor,
+chakshu, hapi, hoosh, vansh. See
 [`state.md`](state.md#consumers) for pins.
 
 Still hand-rolled, from the 2026-06-25 ecosystem CLI review
 ([`agnosticos/docs/development/planning/cmdit.md`](https://github.com/MacCracken/agnosticos/blob/main/docs/development/planning/cmdit.md)):
 
-1. **Tier-1 drop-ins** — bannermanor, klug, shakti, yo, whirl.
-2. **Tier-2 verb tools** — ark, takumi, hapi, phylax, agnova, hadara, hoosh, cyim;
+1. **Tier-1 drop-ins** — klug, shakti, yo, whirl.
+2. **Tier-2 verb tools** — ark, takumi, phylax, agnova, hadara, cyim;
    the kriya `argv[0]` multiplexer via `cmdit_basename` + `cmdit_raw_argv`.
-3. **Tier-3 rich/edge** — attn11, chakshu.
+3. **Tier-3 rich/edge** — attn11.
 
 Each candidate's `docs/development/roadmap.md` carries an **"Adopting cmdit (CLI parsing)"**
 section (filed 2026-10-14). It maps that repo's hand-rolled sites (`file:line`) to cmdit

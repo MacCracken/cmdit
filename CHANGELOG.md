@@ -4,6 +4,86 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.5.2] - 2026-12-24
+
+**Maintenance: toolchain `6.7.18` → `6.7.24` and a full vendored-stdlib refresh.**
+`src/cmdit.cyr` is untouched. Two things change for a consumer that builds on 6.7.24: a tool
+reads its arguments and environment without `/proc`, and the same source runs in 29–56% fewer
+instructions. **1086/1086** assertions, fuzz, both poison gates, and `cyrius audit` is clean.
+
+### Changed
+
+- **Toolchain pin `6.7.18` → `6.7.24`.** CI reads it from `cyrius.cyml`, so no workflow edit.
+- **`cyrius lib sync --full --relock`**, run before the first build under the new pin,
+  re-vendored `lib/`: 124 files, byte-identical to `6.7.24/lib`. 92 were modified and 11 are
+  new; none were removed. `cyrius deps --verify` checks all 124 against `cyrius.lock`.
+- **`dist/` regenerated.** Only the `# Version:` line changed, and the sidecar is the same 4
+  leaves. The suite passes against `dist/cmdit.cyr` too.
+
+### Stdlib delta on cmdit's call surface
+
+cmdit calls six stdlib functions directly. On Linux:
+
+- **`args_init` and `getenv` read the process's initial stack** (stdlib 6.7.21) instead of
+  `/proc/self/cmdline` and `/proc/self/environ`. Measured on the smoke demo:
+
+  | environment | 6.7.18 build | 6.7.24 build |
+  |---|---|---|
+  | no `/proc` mounted (early boot, a bare chroot) | `CMDIT_ERR_ARGV`, exit 2 | parses, and the env fallback applies |
+  | no free file descriptor (`RLIMIT_NOFILE` 3) | `CMDIT_ERR_ARGV`, exit 2 | parses, and the env fallback applies |
+
+  - **cmdit's fail-closed check stays** (audit SEC-7), for consumers on older pins. A command
+    line of exactly 2 MiB is still `CMDIT_ERR_ARGV`; 1.9 MB, 2 MiB ± 1 byte, 2.5 MB and 4 MB
+    parse, on both builds.
+- **`argv(n)`** answers 0 for `n` out of range (6.7.19). cmdit never asks for one.
+- **`alloc`** tests for an open allocation scope (6.7.19), one load and one compare.
+- **`strlen`** is a new word-at-a-time loop. `argc` is unchanged.
+
+### Output: byte-identical
+
+89 invocations of smoke, verbs and completions (33,502 bytes of stdout, stderr and exit codes,
+plain and `CYRIUS_DCE=1` builds) are identical between the two toolchains. They cover every error
+shape, hostile and non-UTF-8 arguments, and an environment of 5,000 variables.
+
+### Binary size
+
+| | 6.7.18 | 6.7.24 | |
+|---|---|---|---|
+| smoke, x86_64 | 185,080 B | 153,552 B | −17% |
+| smoke, x86_64, `CYRIUS_DCE=1` | 58,104 B | 38,368 B | −34% |
+| smoke, aarch64 | 271,008 B | 202,704 B | −25% |
+| smoke, Windows | 232,448 B | 218,624 B | −6% |
+| smoke, agnos | 201,912 B | 170,040 B | −16% |
+
+The three demos compile for all four targets. The aarch64 smoke ran under qemu; the Windows and
+agnos builds were compiled, not run.
+
+### Benchmarks
+
+The host was saturated (load average 20–45), so there is no wall-clock capture. These are
+user-space hardware counters read around the same loops as `tests/cmdit.bcyr`, 15 interleaved
+rounds. The instruction counts were identical in every round; cycles are the minimum of 15.
+
+| bench, per operation | instructions, 6.7.18 | 6.7.24 | | cycles, 6.7.18 | 6.7.24 | |
+|---|---|---|---|---|---|---|
+| `cmdit_new_floor` | 8,657 | 6,088 | −30% | 2,413 | 1,890 | −22% |
+| `setup_baseline` | 9,466 | 6,685 | −29% | 2,752 | 2,117 | −23% |
+| `parse_argv_mixed` | 16,457 | 10,491 | −36% | 4,310 | 3,050 | −29% |
+| `get_enum_rewalk` | 2,079 | 919 | −56% | 404 | 197 | −51% |
+| `dispatch_before_verb` | 2,983 | 1,741 | −42% | 667 | 448 | −33% |
+| `dispatch_after_verb` | 3,158 | 1,839 | −42% | 718 | 482 | −33% |
+| `repeat_accumulate_32` | 31,486 | 19,371 | −38% | 6,959 | 4,733 | −32% |
+| `verb_new_floor` | 12,189 | 8,562 | −30% | 2,869 | 2,082 | −27% |
+| `flag_find_long` | 1,084 | 682 | −37% | 196 | 133 | −32% |
+| `flag_find_long_36` | 3,725 | 2,148 | −42% | 646 | 398 | −38% |
+| `help_fd_devnull` | 48,497 | 30,040 | −38% | 10,243 | 7,026 | −31% |
+| `print_error_devnull` | 8,266 | 4,860 | −41% | 1,888 | 1,247 | −34% |
+| `completions_devnull` | 275,428 | 161,197 | −41% | 58,001 | 38,174 | −34% |
+| `print_error_utf8_devnull` | 8,388 | 4,691 | −44% | 1,781 | 1,138 | −36% |
+| `completions_verbless_devnull` | 769,577 | 411,138 | −47% | 159,827 | 97,311 | −39% |
+
+Kernel time is not counted, so the five output rows leave out their write(2) calls.
+
 ## [1.5.1] - 2026-11-06
 
 **Three consumer reports closed.** A tool with no verbs gets a completion script that works

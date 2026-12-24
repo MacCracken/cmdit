@@ -5,7 +5,7 @@
 > flags, parse argv, and print `--help`/`--version`, instead of hand-rolling it
 > on top of the bare `args` primitive.
 
-**Status:** v1.5.1 — public API frozen at 1.0.0; everything since is append-only on it
+**Status:** v1.5.2 — public API frozen at 1.0.0; everything since is append-only on it
 (1.1.0 `cmdit_help_flags`; 1.2.0 verb introspection + shell completions; 1.2.2 verb
 command-line forwarding). 1.2.5–1.2.6 are toolchain refreshes; 1.3.0 makes `cmdit_new` ~6×
 faster; 1.3.1 stops two silent misparses (positionals past 128, `--bool=0`); 1.3.2 is an
@@ -18,7 +18,7 @@ flag-shaped value); 1.3.7 adds flag-table introspection and per-verb flags in co
 `--help` over 10×); 1.4.1 moves to cyrius 6.7.18; 1.4.2 reads a command line past 2 MiB whole
 on 6.7.12+; 1.5.0 makes the bash and fish completion scripts complete file names whole;
 1.5.1 gives a tool with no verbs a working completion script, adds
-`cmdit_continue_on_error`, and stops C1 controls in error lines.
+`cmdit_continue_on_error`, and stops C1 controls in error lines; 1.5.2 moves to cyrius 6.7.24.
 **1.2.4 is a security release** — the completion generator interpolated
 the program name, which on the `cmdit_new(0)` path comes from `argv[0]`, raw into the
 scripts it emits; it also closes three memory-safety/contract defects. No API change.
@@ -321,9 +321,13 @@ Callers that drive `cmdit_parse_argv` directly don't invoke either.
   bad token, and the first error is the one reported (commandress). Error lines show C1
   controls as `?` and keep real UTF-8 (commandress). **1086/1086 tests**, 82/85 seeded
   mutants caught; run in real bash, zsh and fish.
+- **1.5.2** — maintenance: toolchain pin 6.7.24 + full vendored stdlib refresh, no source
+  change; output byte-identical. Built on 6.7.24, a tool needs no `/proc` to read its arguments
+  or environment, and runs in 29–56% fewer instructions.
 - **1.5.x** — the intake for what comes next: see the [roadmap](docs/development/roadmap.md).
 
-Consumers: **kii**, **anuenue**, **ifran**, **stiva**, **dig**, **commandress**, **sit**, **owl** — all on `[deps.cmdit]`.
+Consumers: **kii**, **anuenue**, **ifran**, **stiva**, **dig**, **commandress**, **sit**, **owl**,
+**bannermanor**, **chakshu**, **hapi**, **hoosh**, **vansh** — all on `[deps.cmdit]`.
 
 ## Build
 

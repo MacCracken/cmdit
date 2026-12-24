@@ -22,6 +22,13 @@
 > scripts now hold its 23 flags. `get_enum_rewalk` went 95 → 100 ns on untouched code and
 > dispatch +3%: unused padding in unchanged 1.5.0 moved them over 97–101, 169–184 and
 > 182–200 ns. The other 9 were within ±3.1%. The 1.4.0 table stands.
+>
+> **1.5.2 (toolchain 6.7.24, 2026-12-24)** did not change the source, but the 1.4.0 table no
+> longer describes a current build: every bench runs in 29–56% fewer user-space instructions
+> and 22–51% fewer cycles than on 6.7.18. Those are hardware counters, 15 interleaved rounds,
+> because the host was saturated (load average 20–45). **No wall-clock numbers were taken**, so
+> the table below still wants a recapture on a quiet host. The per-bench counts are in the
+> CHANGELOG's 1.5.2 entry.
 
 ## Method
 
