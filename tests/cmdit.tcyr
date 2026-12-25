@@ -115,10 +115,13 @@ fn pipe_write_all(fd, s): i64 {
 # `<shell> [opt] -s` reads `first` and then `second` from a pipe on its stdin, and its
 # stdout comes back in `out`. Only these fixed bytes reach the shell: no argv and no
 # command string is built from anything. Both are a few KB against a 64 KB pipe buffer,
-# so writing them all before reading cannot block. `opt` is one option, or 0. A script that
-# loops for ever ends after 10 s of CPU, so it fails its test: without the limit it hung the
-# suite, and went on using a core after the suite was killed. Returns the bytes read, or -1
-# when the shell is missing or a pipe or fork fails.
+# so writing them all before reading cannot block. `opt` is one option, or 0. Returns the
+# bytes read, or -1 when the shell is missing or a pipe or fork fails.
+#
+# A process that uses 10 s of CPU is ended, so a script that loops fails its test: without the
+# limit it hung the suite, and went on using a core after the suite was killed. Two things it
+# does not cover, and no emitted script does either: a loop that sleeps still hangs the suite,
+# and one inside a subshell ends the subshell only, after which the script goes on.
 fn run_shell(shell, opt, first, second, out, cap): i64 {
     if (sys_access(shell, 1) != 0) { return 0 - 1; }             # access(X_OK)
     var ip[8];                                                    # int fds[2]: bash's stdin
@@ -5687,6 +5690,145 @@ fn rx_run(av, ev, big, out, cap): i64 {
     return load32(&st);
 }
 
+# The words bash 5.3 passes, and 3.2 where it calls the function at all.
+fn calls_not_ours(c): i64 {
+    cat_cstr(c, "c '<--ro>' 2 17 --ro 't run $(grep --ro' run '$(grep --ro'; go\n");
+    cat_cstr(c, "c '<ru>' 1 11 ru 't $(echo ru' '$(echo ru'; go\n");
+    cat_cstr(c, "c '<--ro>' 2 17 --ro 't run ${x:-a --ro' run '${x:-a --ro'; go\n");
+    cat_cstr(c, "c '<al>' 1 15 al 't $(ls \"a b\" al' '$(ls \"a b\" al'; go\n");
+    cat_cstr(c, "c '<--ro>' 1 14 --ro 't $(grep \"--ro' '$(grep \"--ro'; go\n");
+    cat_cstr(c, "c '<al>' 2 15 al 't run $(ls a=al' run '$(ls a=al'; go\n");
+    cat_cstr(c, "c --root 3 18 --ro 't run $(ls x) --ro' run '$(ls x)' --ro; go\n");
+    cat_cstr(c, "c run 3 9 ru 't >log ru' '>' log ru; go\n");
+    cat_cstr(c, "c run 4 10 ru 't 2>log ru' 2 '>' log ru; go\n");
+    cat_cstr(c, "c '<ru>' 2 6 ru 't > ru' '>' ru; go\n");
+    cat_cstr(c, "c '<ru>' 4 11 ru 't 2 >log ru' 2 '>' log ru; go\n");
+    cat_cstr(c, "c run 3 9 ru 't <<<x ru' '<<<' x ru; go\n");
+    cat_cstr(c, "c run 3 10 ru 't >|log ru' '>|' log ru; go\n");
+    cat_cstr(c, "c --detach 5 17 --de 't 2> log run --de' 2 '>' log run --de; go\n");
+    cat_cstr(c, "c --detach 4 14 --de 't run >-- --de' run '>' -- --de; go\n");
+    cat_cstr(c, "c run 7 15 ru 't >a=b -r /x ru' '>' a = b -r /x ru; go\n");
+    cat_cstr(c, "c '<ru>' 3 10 ru 't <(ls) ru' '<(' 'ls)' ru; go\n");
+    cat_cstr(c, "c '<ru>' 4 11 ru 't a2>log ru' a2 '>' log ru; go\n");
+    cat_cstr(c, "c '<ru>' 4 11 ru 't 2a>log ru' 2a '>' log ru; go\n");
+    cat_cstr(c, "c run 4 9 ru 't 0<al ru' 0 '<' al ru; go\n");
+    cat_cstr(c, "c '<--ro>' 2 18 --ro 't run x$(grep --ro' run 'x$(grep --ro'; go\n");
+    cat_cstr(c, "c '<al>' 2 21 al 't run x$(ls \"a\"b c al' run 'x$(ls \"a\"b c al'; go\n");
+    cat_cstr(c, "c '<$x\"a\"al>' 2 13 '$x\"a\"al' 't run $x\"a\"al' run '$x\"a\"al'; go\n");
+    cat_cstr(c, "c '<$x\\ al>' 2 12 '$x\\ al' 't run $x\\ al' run '$x\\ al'; go\n");
+    cat_cstr(c, "c '<fi>' 2 13 fi 't run my\\ \"fi' run 'my\\ \"fi'; go\n");
+    cat_cstr(c, "c '<$x my fi>' 2 15 '$x my fi' 't run \"$x my fi' run '\"$x my fi'; go\n");
+    cat_cstr(c, "c '<--de>' 5 16 --de $'t run a=\\t--\\t--de' run a = -- --de; go\n");
+    cat_cstr(c, "c --detach 5 15 --de 't run u@-- --de' run u '@' -- --de; go\n");
+    cat_cstr(c, "c --detach 5 15 --de 't run a:-- --de' run a : -- --de; go\n");
+    cat_cstr(c, "c --detach 5 15 --de 't run a=-- --de' run a = -- --de; go\n");
+    cat_cstr(c, "c --detach 4 14 --de 't run <-- --de' run '<' -- --de; go\n");
+    cat_cstr(c, "c --detach 4 15 --de 't run >>-- --de' run '>>' -- --de; go\n");
+    return 0;
+}
+
+# 1.5.3 what an independent review of the scripts found, after five others
+fn g142_1_5_3_bash_not_the_tools_own(): i64 {
+    test_group("1.5.3 bash, run: another command's text, redirections, and an alias's --");
+    var b = alloc(16384);
+    var o = alloc(8192);
+    var c = alloc(8192);
+    capture_completions(wk_handle(1), "bash", b, 16384);
+    store8(c, 0);
+    calls_not_ours(c);
+    assert(calls_pass(b, c, 32) == 1, "neither a verb nor a flag goes into $( )");
+    assert(calls_pass(b, cat2("as_wrapper\n", c), 32) == 1, "nor behind a function of the user's");
+    store8(c, 0);
+    cat_cstr(c, "c '<--ro>' 2 16 --ro 't run `grep --ro' run '`grep --ro'; go\n");
+    cat_cstr(c, "c '<--ro>' 1 13 --ro $'t $(grep\\t--ro' $'$(grep\\t--ro'; go\n");
+    cat_cstr(c, "as_wrapper; c '<b\\\"c>' 2 14 x \"t run \\\"a\\\"'b\\\\\\\"c\" run \"\\\"a\\\"'b\\\\\\\"c\"; go\n");
+    cat_cstr(c, "c '<a\"b\"c d>' 2 0 '' '' run 'a\"b\"c d'; unset COMP_LINE; go\n");
+    assert(calls_pass(b, c, 4) == 1, "nor into a backquote; a quote after a quote, and a raw name");
+    store8(c, 0);
+    cat_cstr(c, "as_wrapper; c '<--de>' 3 6 --de 'x --de' run -- --de; go\n");
+    cat_cstr(c, "c --detach 2 6 --de 'x --de' run --de; go\n");
+    assert(calls_pass(b, c, 2) == 1, "an alias for `t run --` has ended the flags");
+    var h = vl_handle();
+    capture_completions(h, "bash", b, 16384);
+    store8(c, 0);
+    cat_cstr(c, "c '<al>' 1 17 al 't $(ls --color al' '$(ls --color al'; go\n");
+    cat_cstr(c, "c '<al>' 1 17 al 't $(ls --color=al' '$(ls --color=al'; go\n");
+    cat_cstr(c, "as_wrapper\n");
+    cat_cstr(c, "c '<al>' 1 17 al 't $(ls --color al' '$(ls --color al'; go\n");
+    cat_cstr(c, "c '<al>' 1 17 al 't $(ls --color=al' '$(ls --color=al'; go\n");
+    cat_cstr(c, "c '<--col>' 2 7 --col 'x --col' -- --col; go\n");
+    cat_cstr(c, "c --color 4 7 --col 'x --col' --output = -- --col; go\n");
+    assert(calls_pass(b, c, 6) == 1, "and so in a tool with no verbs");
+    cmdit_stop_at_positional(h, 1);
+    capture_completions(h, "bash", b, 16384);
+    store8(c, 0);
+    cat_cstr(c, "c --color 3 12 --col 't >log --col' '>' log --col; go\n");
+    cat_cstr(c, "c --color 4 13 --col 't 2>log --col' 2 '>' log --col; go\n");
+    cat_cstr(c, "c --color 5 24 --col 't --output x > log --col' --output x '>' log --col; go\n");
+    cat_cstr(c, "c '<--col>' 4 14 --col 't 2 >log --col' 2 '>' log --col; go\n");
+    assert(calls_pass(b, c, 4) == 1, "a redirection is not its first operand");
+
+    test_group("1.5.3 bash, run: long lines and words do not take seconds");
+    # Each of the three took more than this limit. bash 3.2 is slow at the second by itself.
+    capture_completions(wk_handle(1), "bash", b, 16384);
+    store8(c, 0);
+    cat_cstr(c, "ulimit -t 4; as_wrapper; n=6000; if (( BASH_VERSINFO[0] < 4 )); then n=300; fi\n");
+    cat_cstr(c, "s=; for (( k=0; k<4000; k++ )); do s+=\"\\\"k$k\\\": $k, \"; done; L=\"t run '$s\"\n");
+    cat_cstr(c, "c \"<$s>\" 2 ${#L} x \"$L\" run \"'$s\"; go\n");
+    cat_cstr(c, "s=; for (( k=0; k<n; k++ )); do s+=\"\\\\\\\"k$k\\\\\\\": $k, \"; done; L=\"t run \\\"$s\"\n");
+    cat_cstr(c, "c \"<$s>\" 2 ${#L} x \"$L\" run \"\\\"$s\"; go\n");
+    cat_cstr(c, "W=(); for (( k=0; k<6000; k++ )); do W+=(\"file_number_$k.txt\"); done; L=\"x ${W[*]} al\"\n");
+    cat_cstr(c, "c '<al>' 6002 ${#L} al \"$L\" run \"${W[@]}\" al; go\n");
+    assert(calls_pass(b, c, 3) == 1, "a piece of JSON in either quote, and an alias before 6000 names");
+
+    test_group("1.5.3 bash, run: a TAB leaves the user's variables alone");
+    store8(c, 0);
+    cat_cstr(c, "V='cur i n w q head prev line before rest cword fresh dd flags valueflags'\n");
+    cat_cstr(c, "V+=' glued seen_verb skip verb verbs'\n");
+    cat_cstr(c, "leaks() { local v x; for v in $V; do x=${!v}; if [[ $x != U ]]; then echo \"$v: $x\"; fi; done; }\n");
+    cat_cstr(c, "for v in $V; do eval \"$v=U\"; done\n");
+    cat_cstr(c, "c '<al>' 3 12 al 't x -- \"al' x -- '\"al'; go; leaks\n");
+    cat_cstr(c, "as_wrapper; c '<al>' 3 12 al 't x -- \"al' x -- '\"al'; go; leaks\n");
+    var k = 0;
+    while (k < 4) {
+        # with a verb's own flags, with none, and with no verbs, without the setting and with it
+        if (k < 2) { h = wk_handle(1 - k); }
+        else { h = vl_handle(); cmdit_stop_at_positional(h, k - 2); }
+        capture_completions(h, "bash", b, 16384);
+        assert(calls_pass(b, c, 2) == 1, "each is local");
+        k = k + 1;
+    }
+
+    test_group("1.5.3 fish: the script of a tool with no verbs under cmdit_stop_at_positional");
+    h = cmdit_new("t");
+    cmdit_stop_at_positional(h, 1);
+    cmdit_long_alias(h, cmdit_str(h, 111, "output", 0, "z"), "out");
+    capture_completions(h, "fish", b, 16384);
+    store8(c, 0);
+    cat_cstr(c, "# fish completion for t\n");
+    cat_cstr(c, "function __fish_use_subcommand_t\n");
+    cat_cstr(c, "    set -l skip 0\n");
+    cat_cstr(c, "    set -l words (commandline -poc)\n");
+    cat_cstr(c, "    set -e words[1]\n");
+    cat_cstr(c, "    for w in $words\n");
+    cat_cstr(c, "        if test $skip = 1\n");
+    cat_cstr(c, "            set skip 0\n");
+    cat_cstr(c, "        else if contains -- $w --output --out -o\n");
+    cat_cstr(c, "            set skip 1\n");
+    cat_cstr(c, "        else if not string match -qr -- '^-.' $w\n");
+    cat_cstr(c, "            return 1\n");
+    cat_cstr(c, "        end\n");
+    cat_cstr(c, "    end\n");
+    cat_cstr(c, "    return 0\n");
+    cat_cstr(c, "end\n");
+    cat_cstr(c, "complete -c t -n __fish_use_subcommand_t -s h -l help -d 'show this help and exit'\n");
+    cat_cstr(c, "complete -c t -n __fish_use_subcommand_t -s V -l version -d 'print version and exit'\n");
+    cat_cstr(c, "complete -c t -n __fish_use_subcommand_t -s o -l output -r -d 'z'\n");
+    cat_cstr(c, "complete -c t -n __fish_use_subcommand_t -l out -r -d 'z'\n");
+    assert(cstreq(b, c) == 1, "every flag line has the test, a second long name's too");
+    return 0;
+}
+
 # 1.5.3 a write that a signal cuts short goes on where it stopped
 fn g141_1_5_3_short_write(): i64 {
     test_group("1.5.3 a write that a signal cuts short goes on where it stopped");
@@ -6017,6 +6159,7 @@ fn main() {
     g139_1_5_3_real_command_line();
     g140_1_5_3_real_environment();
     g141_1_5_3_short_write();
+    g142_1_5_3_bash_not_the_tools_own();
     g119_1_5_3_heap_resets();                   # last: this one resets the heap
     g120_1_5_3_wiped_args();
     g121_1_5_3_argv_bridge();

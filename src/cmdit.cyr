@@ -2727,6 +2727,11 @@ fn _cmdit_flag_nameable(ep): i64 {
 #   $fresh  1 when that text is the start of a word, which only a verb or a flag has to be.
 #   $prev   the line in front of it, when that ends in a blank or a `=`, without them. An
 #           enum's choices are offered when it ends in the enum's flag.
+# The current word up to the cursor is $head. It holds a blank in front of $cur only inside an
+# unfinished `$( )`, backquote or `${ }`, which bash passes as one word: `$(grep --r`. The text
+# after that blank belongs to another command, so it is not $fresh, has no $prev, and only
+# completes files. (A driver may pass a name with a bare blank in it, which is one name. No
+# script has a backquote in it, so behind a wrapper an open one completes nothing.)
 # $cword is $COMP_CWORD, less one where the cursor is at the end of a word and touches the
 # next (`ru` in `ru>log`): bash counts the next one.
 #
@@ -2736,12 +2741,13 @@ fn _cmdit_flag_nameable(ep): i64 {
 # nothing above it in FUNCNAME; zsh has none.
 #
 # Long lines: `${x##*[[:space:]]}` and `${x#"$before"}` try each length in turn. With them a
-# line of a thousand file names took over a second, so lengths and patterns are used here, and
-# the search for an open quote goes from quote to quote: letter by letter, a quoted word of
-# 5,000 took up to 3 s.
+# line of a thousand file names took over a second, so lengths and patterns are used here. The
+# search for an open quote takes a quoted part in one step, whatever is in it: with a step for
+# each letter a word of 5,000 took up to 3 s, and with one for each quote so did a piece of
+# JSON. In bash 3.2 a double-quoted word with a thousand `\"` in it still takes a second.
 fn _cmdit_bash_open(extra): i64 {
     _cmdit_oprint("    local IFS=$' \\t\\n'\n");
-    _cmdit_oprint("    local cur i n w q= prev line=\"${COMP_LINE-}\" before rest cword=$COMP_CWORD fresh=0 dd=0");
+    _cmdit_oprint("    local cur i n w q= head prev line=\"${COMP_LINE-}\" before rest cword=$COMP_CWORD fresh=0 dd=0");
     _cmdit_oprint(extra);
     _cmdit_oprint("\n");
     _cmdit_oprint("    w=\"${COMP_WORDS[cword]}\"\n");
@@ -2757,26 +2763,33 @@ fn _cmdit_bash_open(extra): i64 {
     _cmdit_oprint("\"$before\" == *\"${COMP_WORDS[cword-1]}\" ]]; then\n");
     _cmdit_oprint("        cword=$((cword-1)); w=\"${COMP_WORDS[cword]}\"\n");
     _cmdit_oprint("    fi\n");
+    _cmdit_oprint("    n=${#w}\n");
+    _cmdit_oprint("    if [[ $n -gt ${#before} ]]; then n=${#before}; fi\n");
+    _cmdit_oprint("    i=$((${#before} - n)); prev=\"${before:$i}${rest:0:${#w}}\"; prev=\"${prev%%\"$w\"*}\"\n");
+    _cmdit_oprint("    n=$((n - ${#prev}))\n");
+    _cmdit_oprint("    if [[ $n -lt 0 ]]; then n=0; fi\n");
+    _cmdit_oprint("    head=\"${w:0:$n}\"\n");
     _cmdit_oprint("    if [[ -n \"${FUNCNAME-}\" && -z \"${FUNCNAME[1]-}\" && $# -gt 1 ]]; then cur=\"$2\"\n");
     _cmdit_oprint("    else\n");
-    _cmdit_oprint("        n=${#w}\n");
-    _cmdit_oprint("        if [[ $n -gt ${#before} ]]; then n=${#before}; fi\n");
-    _cmdit_oprint("        i=$((${#before} - n)); prev=\"${before:$i}${rest:0:${#w}}\"; prev=\"${prev%%\"$w\"*}\"\n");
-    _cmdit_oprint("        n=$((n - ${#prev}))\n");
-    _cmdit_oprint("        if [[ $n -lt 0 ]]; then n=0; fi\n");
-    _cmdit_oprint("        cur=\"${w:0:$n}\"\n");
+    _cmdit_oprint("        cur=\"$head\"\n");
     _cmdit_oprint("        if [[ -z \"$cur\" && \"$before\" != *[[:space:]] ]]; then cur=\"$w\"; fi\n");
     _cmdit_oprint("        if [[ \"$cur\" == *[\\\"\\'\\\\]* ]]; then\n");
     _cmdit_oprint("            prev=\"$cur\"\n");
     _cmdit_oprint("            while [[ \"$prev\" == *[\\\"\\'\\\\]* ]]; do\n");
     _cmdit_oprint("                w=\"${prev%%[\\\"\\'\\\\]*}\"; i=${#w}\n");
-    _cmdit_oprint("                w=\"${prev:$i:1}\"; prev=\"${prev:$((i+1))}\"\n");
-    _cmdit_oprint("                if [[ \"$w\" == \"\\\\\" && \"$q\" != \"'\" ]]; then prev=\"${prev:1}\"\n");
-    _cmdit_oprint("                elif [[ -z \"$q\" ]]; then q=\"$w\"; n=${#prev}\n");
-    _cmdit_oprint("                elif [[ \"$w\" == \"$q\" ]]; then q=; fi\n");
+    _cmdit_oprint("                q=\"${prev:$i:1}\"; prev=\"${prev:$((i+1))}\"\n");
+    _cmdit_oprint("                if [[ \"$q\" == \"\\\\\" ]]; then q=; prev=\"${prev:1}\"; continue; fi\n");
+    _cmdit_oprint("                n=${#prev}\n");
+    _cmdit_oprint("                if [[ \"$q\" == '\"' ]]; then prev=${prev//\\\\[\\\\\\\"]/xx}; fi\n");
+    _cmdit_oprint("                if [[ \"$prev\" != *\"$q\"* ]]; then break; fi\n");
+    _cmdit_oprint("                w=\"${prev%%\"$q\"*}\"; prev=\"${prev:$((${#w}+1))}\"; q=\n");
     _cmdit_oprint("            done\n");
+    _cmdit_oprint("            if [[ -z \"$q\" && \"$cur\" == *\\$* && \"$prev\" == *\" \"* ]]; then\n");
+    _cmdit_oprint("                prev=\"${prev##*\" \"}\"; n=${#prev}; q=1\n");
+    _cmdit_oprint("            fi\n");
     _cmdit_oprint("            if [[ -n \"$q\" ]]; then i=$((${#cur} - n)); cur=\"${cur:$i}\"; fi\n");
     _cmdit_oprint("        else\n");
+    _cmdit_oprint("            if [[ \"$cur\" == *\\$*\" \"* ]]; then cur=\"${cur##*\" \"}\"; fi\n");
     _cmdit_oprint("            for i in \"=\" \":\" \"<\" \">\"; do\n");
     _cmdit_oprint("                if [[ \"$cur\" == *\"$i\"* && \"${COMP_WORDBREAKS-}\" == *\"$i\"* ]]; ");
     _cmdit_oprint("then cur=\"${cur##*\"$i\"}\"; fi\n");
@@ -2795,6 +2808,8 @@ fn _cmdit_bash_open(extra): i64 {
     _cmdit_oprint("then prev=\" ${COMP_WORDS[cword-1]}\"; fi\n");
     _cmdit_oprint("    elif [[ \"$prev\" == *= ]]; then prev=\"${prev%=}\"\n");
     _cmdit_oprint("    else prev=; fi\n");
+    _cmdit_oprint("    n=$((${#head} - ${#cur}))\n");
+    _cmdit_oprint("    if [[ $n -gt 0 && \"${head:0:$n}\" == *[[:space:]]* ]]; then fresh=0; prev=; fi\n");
     return 0;
 }
 
@@ -2826,15 +2841,16 @@ fn _cmdit_bash_enum_cases(h): i64 {
 }
 
 # bash: set $dd when a `--` between word $i and the cursor ends the flags (1.5.3). One that
-# is the value of the flag before it does not. That takes the words, and the test of the line
-# is not only a shortcut: `--output=-- x` and `--output= -- x` are the same words.
+# is the value of the flag before it does not. That takes the words, and behind a `=` the line
+# as well: `--output=-- x` and `--output= -- x` are the same words. Elsewhere the words do, as
+# they must for a `--` out of an alias, which is not on the line.
 fn _cmdit_bash_dashes(): i64 {
-    _cmdit_oprint("    if [[ \"$before\" == *[[:space:]]--[[:space:]]* ]]; then\n");
-    _cmdit_oprint("        for (( i++; i<cword; i++ )); do\n");
-    _cmdit_oprint("            if [[ \"${COMP_WORDS[i]}\" == \"--\" && ");
-    _cmdit_oprint("\" $valueflags \" != *\" ${COMP_WORDS[i-1]} \"* ]]; then dd=1; fi\n");
-    _cmdit_oprint("        done\n");
-    _cmdit_oprint("    fi\n");
+    _cmdit_oprint("    for (( i++; i<cword; i++ )); do\n");
+    _cmdit_oprint("        if [[ \"${COMP_WORDS[i]}\" == \"--\" && ");
+    _cmdit_oprint("\" $valueflags \" != *\" ${COMP_WORDS[i-1]} \"* && ( ");
+    _cmdit_oprint("\"$before\" == *[[:space:]]--[[:space:]]* || ");
+    _cmdit_oprint("\"${COMP_WORDS[i-1]}\" != *[=:@\\<\\>] ) ]]; then dd=1; fi\n");
+    _cmdit_oprint("    done\n");
     return 0;
 }
 
@@ -3016,8 +3032,12 @@ fn _cmdit_bash_verb_cases(h): i64 {
 #     run -x` still gives -x to run. The globals are over there, as after any verb of a
 #     `stop` tool, and only --help and --version are left of them.
 #   - A lone `-` is a word like any other, as it is to the parser.
+#   - A redirection never reaches the parser: `2>log` arrives as `2`, `>` and `log`. The word
+#     after the `>` is skipped as a value is, and so is a number that touches it. `<(` is not
+#     one; the tool gets a file name for it.
 fn _cmdit_bash_walk(pv, stop): i64 {
-    _cmdit_oprint("    rest=\"${line#*\"${COMP_WORDS[0]}\"}\"\n");
+    _cmdit_oprint("    w=\"${COMP_WORDS[0]}\"; rest=\"${line%%\"$w\"*}\"\n");
+    _cmdit_oprint("    if [[ ${#rest} -eq ${#line} ]]; then rest=; else rest=\"${line:$((${#rest} + ${#w}))}\"; fi\n");
     _cmdit_oprint("    if [[ \"$rest\" == [!=:@\\<\\>[:space:]]* ]]; then rest=; fi\n");
     _cmdit_oprint("    for (( i=1; i<cword; i++ )); do\n");
     _cmdit_oprint("        w=\"${COMP_WORDS[i]}\"\n");
@@ -3030,7 +3050,9 @@ fn _cmdit_bash_walk(pv, stop): i64 {
     _cmdit_oprint("            if [[ \"$w\" != *[!=:@]* || ");
     _cmdit_oprint("\"${COMP_WORDS[i-1]}\" != *[!=:@]* ]]; then glued=1; fi\n");
     _cmdit_oprint("        fi\n");
+    _cmdit_oprint("        if [[ \"$w\" == [\\<\\>]* && \"$w\" != *[!\\<\\>\\|]* ]]; then skip=1; continue; fi\n");
     _cmdit_oprint("        if [[ $glued -eq 1 || $skip -eq 1 ]]; then skip=0; continue; fi\n");
+    _cmdit_oprint("        if [[ \"$rest\" == [\\<\\>]* && \"$w\" != *[!0-9]* ]]; then continue; fi\n");
     _cmdit_oprint("        if [[ \" $valueflags \" == *\" $w \"* ]]; then skip=1; fi\n");
     _cmdit_oprint("        if [[ \"$w\" == \"--\" ]]; then dd=1; fi\n");
     _cmdit_oprint("        if [[ \"$w\" == -?* ]]; then continue; fi\n");
@@ -3081,7 +3103,8 @@ fn _cmdit_zsh_verb_cases(h): i64 {
 }
 
 # fish: the start of one flag line, conditioned on verb `v` being typed. `v` = -1 is a
-# tool with no verbs (1.5.1), whose flags apply everywhere.
+# tool with no verbs (1.5.1), whose flags apply everywhere, or up to the first operand under
+# cmdit_stop_at_positional (1.5.3).
 fn _cmdit_fish_flag_head(h, prog, v): i64 {
     _cmdit_oprint("complete -c ");
     _cmdit_oprint_cmdname(prog);
@@ -3309,8 +3332,9 @@ fn _cmdit_fish_verb_slot(prog, own): i64 {
     return 0;
 }
 
-# fish: that test, the bash walk over the words before the cursor. Its result is false on a
-# value flag's value too, which completes files.
+# fish: that test, the bash walk over the words before the cursor. On a value flag's value its
+# result is false in a tool with verbs, which completes files there. In one with none it is
+# true: the flag has not ended, and its own line has the choices.
 fn _cmdit_fish_walk(h, prog): i64 {
     _cmdit_oprint("function ");
     _cmdit_fish_verb_slot(prog, 1);
@@ -3408,9 +3432,9 @@ fn _cmdit_completions_fish(h, prog): i64 {
 # three shells, zsh and fish complete the flags too, with their help, and all three
 # offer an enum's choices after the flag. owl reported it.
 #
-# 1.5.3 changed the text of every bash and zsh script, and of a fish script for a tool
-# with verbs and a global value flag. What a script says is not part of the frozen API;
-# what each one completes is in CHANGELOG [1.5.3].
+# 1.5.3 changed the text of every bash and zsh script, and of a fish script for a tool with
+# verbs and a global value flag, or with no verbs and cmdit_stop_at_positional. What a script
+# says is not part of the frozen API; what each one completes is in CHANGELOG [1.5.3].
 #
 # `shell` is "bash", "zsh" or "fish". Returns 0 on success, -1 for an
 # unrecognised shell (nothing is printed in that case, so a caller can report

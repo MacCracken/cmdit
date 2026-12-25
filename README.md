@@ -360,9 +360,9 @@ directly invokes neither.
   or environment, and runs in 29–56% fewer instructions.
 - **1.5.3** — a P(-1) audit and its repairs, no API change. A `cmdit_required` global was
   skipped when a verb was given a `--help` that was not help; a program that reset its heap
-  crashed or lost its arguments on the next parse; and fourteen defects in the bash, zsh and fish
+  crashed or lost its arguments on the next parse; and fifteen defects in the bash, zsh and fish
   scripts (a `--root=/x` before the verb, `eval` in zsh, `--`, TAB inside a word). A mixed
-  parse runs in 38% fewer instructions. **1343/1343 tests**, 605/637 seeded changes caught;
+  parse runs in 38% fewer instructions. **1355/1355 tests**, 729/764 seeded changes caught;
   [audit report](docs/audit/2026-12-24-audit.md).
 - **1.5.x** — the intake for what comes next: see the [roadmap](docs/development/roadmap.md).
 

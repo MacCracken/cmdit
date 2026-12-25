@@ -14,17 +14,17 @@
   belongs to its handle, and the output buffer is static. (`cmdit_env` flags need cyrius
   6.7.19 for that: stdlib `getenv` caches on the heap before it.)
 - **The completion scripts were run at each cursor position** in real bash (5.3 and 3.2, and
-  behind `nice`), zsh and fish, and fourteen defects fixed. stiva has the shape most of
+  behind `nice`), zsh and fish, and fifteen defects fixed. stiva has the shape most of
   them hit: global value flags before a verb. Two known limits are in the CHANGELOG.
 - **A refused registration fails the parse**, the verb slice is there after a failed dispatch,
   and text sent to fd -1 no longer comes out on another stream.
 - **Instructions against 1.5.2:** `cmdit_new` −80%, a mixed parse −38%, help and errors −12 to −19%,
-  dispatch +1%, a verb tool's completion scripts +11% (they are longer). No wall-clock numbers:
-  the host was busy. Smoke is 153,552 → 161,512 B, or 38,368 B
+  dispatch +1%, a verb tool's completion scripts +16% (they are longer). No wall-clock numbers:
+  the host was busy. Smoke is 153,552 → 162,232 B, or 38,368 B
   as before with `CYRIUS_DCE=1`.
-- **The suite noticed half of 254 seeded changes; now it catches 605 of 637.** Thirty-one of the rest
-  change nothing observable, and the last was checked with ptrace. **1343/1343** on 6.7.19 to
-  6.7.24, 1324/1324 on 6.6.2 to 6.7.18 (two groups need the newer arenas), and 1322/1322 on aarch64
+- **The suite noticed half of 254 seeded changes; now it catches 729 of 764.** Thirty-four of the rest
+  change nothing observable, and the last was checked with ptrace. **1355/1355** on 6.7.19 to
+  6.7.24, 1336/1336 on 6.6.2 to 6.7.18 (two groups need the newer arenas), and 1334/1334 on aarch64
   under qemu. The demos ran under Wine; agnos was built, not run.
 
 Report: [`../audit/2026-12-24-audit.md`](../audit/2026-12-24-audit.md).
@@ -308,7 +308,7 @@ CLI review (`agnosticos/docs/development/planning/cmdit.md`).
 
 ## Tests
 
-- `tests/cmdit.tcyr` — **1343/1343**, in 141 group functions (1.4.0; it was one ~2,300-line
+- `tests/cmdit.tcyr` — **1355/1355**, in 142 group functions (1.4.0; it was one ~2,300-line
   `main` whose fixture names all had to be unique). The 0.1 pure-core + 0.2 modifier + 0.3 verb
   groups, plus the 1.0.0 hardening: the full output/renderer surface
   (`cmdit_print_error` over every `CmditErr` branch, one named by its letter alone,

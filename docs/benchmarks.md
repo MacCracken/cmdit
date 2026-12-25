@@ -32,8 +32,8 @@
 >
 > **1.5.3 (same toolchain, 2026-12-24)**, user-space instructions per operation against 1.5.2.
 > Counters again, because other work kept using the host, so these are not times. In CPU cycles
-> (median of 15 interleaved rounds, load average 4) `cmdit_new` is −59%, a mixed parse −34%, help
-> −10%, an error line −11%, dispatch 0 to +1% and a verb tool's scripts +14%:
+> (median of 15 interleaved rounds, load average 4) `cmdit_new` is −66%, a mixed parse −31%, help
+> −10%, an error line −12%, dispatch +1% and a verb tool's scripts +18%:
 >
 > | bench | 1.5.2 | 1.5.3 | |
 > |---|---|---|---|
@@ -50,8 +50,8 @@
 > | `help_fd_devnull` | 30,040 | 26,439 | −12% |
 > | `print_error_devnull` | 4,860 | 4,198 | −14% |
 > | `print_error_utf8_devnull` | 4,691 | 3,795 | −19% |
-> | `completions_devnull` | 161,197 | 179,701 | +11% |
-> | `completions_verbless_devnull` | 411,138 | 411,132 | 0 |
+> | `completions_devnull` | 161,197 | 187,737 | +16% |
+> | `completions_verbless_devnull` | 411,138 | 416,682 | +1% |
 >
 > Dispatch pays 11 instructions for asking whether a registration was refused (SEC-16) and for
 > publishing the verb slice as soon as the verb matches (COR-10). A verb tool's completion

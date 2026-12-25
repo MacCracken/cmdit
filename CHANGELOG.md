@@ -9,7 +9,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 **A P(-1) audit and its repairs, on top of the fix it started from: a program can reset its
 heap and parse again.** No API change. The audit confirmed 67 findings and refuted one. Every
 defect it found in the library is fixed here, each with a test that failed first. The repairs
-themselves then went through five rounds of independent review and one by their author. The
+themselves then went through six rounds of independent review and one by their author. The
 report is
 [docs/audit/2026-12-24-audit.md](docs/audit/2026-12-24-audit.md).
 
@@ -98,8 +98,11 @@ All of it was run in real bash, zsh and fish. Regenerate installed scripts to ge
   Neither offered anything. A file name with a blank went in as two arguments; the blank is
   now escaped. Run in a 3.2.57 built for this.
 - **bash:** behind `sudo`, `nice` and the like, `--root=<TAB>` completes files too. Run with
-  bash-completion 2.11 and 2.19. Through any wrapper, an alias's included, a line now completes as it
-  does typed directly.
+  bash-completion 2.11 and 2.19. Through a wrapper, an alias's included, a line now completes as it
+  does typed directly, but for the cases at the end of the audit report.
+- **bash:** a redirection was taken for the verb, so after `tool 2>log <TAB>` no verb was offered. It
+  is skipped, as the shell takes it out before the parser sees it.
+- **bash:** files complete inside an unfinished `$( )`, and none of the tool's own words do.
 - **All three:** a tool with no verbs that sets `cmdit_stop_at_positional` was still offered its
   flags after its first operand, where the parser no longer takes them. Files are offered there.
 - **All three:** a lone `-` before the verb is a word to the parser, so no verb follows it. The
@@ -117,8 +120,8 @@ All of it was run in real bash, zsh and fish. Regenerate installed scripts to ge
 - **Faster** (user-space instructions against 1.5.2, same toolchain):
   `cmdit_new` −80%, a verb handle −81%, registration −59%, a mixed parse −38%, repeated flags
   −24%, help and error lines −12 to −19%. Flag lookup is unchanged and dispatch is +1%.
-  **Writing a verb tool's completion scripts costs 11% more**, because they are longer; a
-  verb-less tool's cost the same. A table entry is cleared when it is registered,
+  **Writing a verb tool's completion scripts costs 16% more**, because they are longer; a
+  verb-less tool's cost 1% more. A table entry is cleared when it is registered,
   not the whole table when it is made; the verb lookup and the finalize checks walk a pointer;
   output is copied a word at a time. No wall-clock numbers: the host was busy.
 - `cmdit_raw_argv(h)` is one array per handle; two handles used to return the same pointer.
@@ -129,23 +132,23 @@ All of it was run in real bash, zsh and fish. Regenerate installed scripts to ge
   `/proc`), that second parse is `CMDIT_ERR_ARGV`.
 - **Windows:** the argv array is built in one pass there too. 15,000 arguments took 0.7 s of
   CPU and now take 0.07 s (under Wine).
-- **Binary size:** the three demos grow 8 KB (smoke 153,552 → 161,512 B). With
-  `CYRIUS_DCE=1` smoke is unchanged at 38,368 B and the completions demo grows 3.8 KB.
+- **Binary size:** the three demos grow 9 KB (smoke 153,552 → 162,232 B). With
+  `CYRIUS_DCE=1` smoke is unchanged at 38,368 B and the completions demo grows 4.6 KB.
 - The context grows 200 → 208 B (`CMDIT_CTX_SIZE`, informational).
 - Three private consolidations, output unchanged: one byte writer, one quoter behind all the
   shell quoting, one attribute setter. A dead private function is gone.
 
 ### Tests
 
-- **1086 → 1343 assertions.** The audit made 254 one-line changes to the source and the 1.5.2
-  suite noticed half. Of 637 now, it catches 605. Thirty-one of the others change nothing observable;
+- **1086 → 1355 assertions.** The audit made 254 one-line changes to the source and the 1.5.2
+  suite noticed half. Of 764 now, it catches 729. Thirty-four of the others change nothing observable;
   the last, the retry after an interrupted write, was checked from outside with ptrace. The new
   groups pin the frozen numbers, run `cmdit_parse` and `cmdit_dispatch` on a real command line
   and a real environment (the suite re-executes itself), compare the generated help whole,
   run the bash and zsh scripts at each cursor position, refuse an allocation at each place that
   asks for one, and cut a write short.
-- A shell the suite starts may use 10 s of CPU. A generated script that looped for ever used to
-  hang the suite, and went on using a core after the suite was killed. Now it fails its test.
+- A process of a shell the suite starts may use 10 s of CPU. A generated script that looped used
+  to hang the suite, and went on using a core after the suite was killed. Now it fails its test.
 - The suite and the fuzz harness use the stdlib's syscall wrappers, so `cyrius test --aarch64`
   and `cyrius fuzz --aarch64` run them; they used to die on raw x86-64 numbers.
 
