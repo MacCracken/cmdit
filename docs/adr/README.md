@@ -21,3 +21,4 @@ Decisions about cmdit — what we chose, the context, and the consequences we ac
 
 - [0001 — Flag modifiers as append-only entry fields with a pure/impure parse split](0001-flag-modifiers.md) — *Accepted*
 - [0002 — Verb dispatch by identify-and-return, with nesting as re-entry](0002-verb-dispatch.md) — *Accepted*
+- [0003 — v1.0 API freeze: the completeness delta, and what is (not) frozen](0003-v1-freeze.md) — *Accepted*

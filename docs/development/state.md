@@ -5,6 +5,30 @@
 
 ## Version
 
+**1.5.3** — built 2026-12-24. **A P(-1) audit and its repairs. No API change.**
+
+- **A required global flag could be skipped** when a help-like token after the verb was not help
+  (`post --text --help`). `cmdit_parse_verb` checks again. No consumer uses `cmdit_required`.
+  With nested verbs the outer handle's required flags are still the tool's to check.
+- **cmdit survives `alloc_reset()`** and the reset of an `alloc_push` scope: the argv array
+  belongs to its handle, and the output buffer is static. (`cmdit_env` flags need cyrius
+  6.7.19 for that: stdlib `getenv` caches on the heap before it.)
+- **The completion scripts were run at each cursor position** in real bash (5.3 and 3.2, and
+  behind `nice`), zsh and fish, and fourteen defects fixed. stiva has the shape most of
+  them hit: global value flags before a verb. Two known limits are in the CHANGELOG.
+- **A refused registration fails the parse**, the verb slice is there after a failed dispatch,
+  and text sent to fd -1 no longer comes out on another stream.
+- **Instructions against 1.5.2:** `cmdit_new` −80%, a mixed parse −38%, help and errors −12 to −19%,
+  dispatch +1%, a verb tool's completion scripts +11% (they are longer). No wall-clock numbers:
+  the host was busy. Smoke is 153,552 → 161,512 B, or 38,368 B
+  as before with `CYRIUS_DCE=1`.
+- **The suite noticed half of 254 seeded changes; now it catches 605 of 637.** Thirty-one of the rest
+  change nothing observable, and the last was checked with ptrace. **1343/1343** on 6.7.19 to
+  6.7.24, 1324/1324 on 6.6.2 to 6.7.18 (two groups need the newer arenas), and 1322/1322 on aarch64
+  under qemu. The demos ran under Wine; agnos was built, not run.
+
+Report: [`../audit/2026-12-24-audit.md`](../audit/2026-12-24-audit.md).
+
 **1.5.2** — built 2026-12-24. **Maintenance only; `src/cmdit.cyr` untouched.** Toolchain pin
 `6.7.18` → `6.7.24` and a full `cyrius lib sync --full --relock` (124 files, byte-identical to
 `6.7.24/lib`). Output is byte-identical (89 demo invocations, stdout, stderr and exit codes).
@@ -260,7 +284,7 @@ CLI review (`agnosticos/docs/development/planning/cmdit.md`).
   + `require_positionals_max`/`_exact`; 1.1.0 `help_flags`; 1.2.0 verb introspection +
   `cmdit_completions`; 1.2.2 `verb_trailing_after`; the 1.3.x survey items through 1.3.7's
   flag introspection and per-verb completion flags; 1.5.1 `continue_on_error` and the
-  verb-less completion scripts). Entry **120 B**, ctx **200 B**, verb
+  verb-less completion scripts). Entry **120 B**, ctx **208 B** (1.5.3), verb
   row **48 B**, all append-only. Every field is addressed through the private
   `CmditOffset` names (1.4.0); the layout comment at the top of the source has every
   offset. The flag table starts at 16 entries and the verb table at 16 rows, each doubling
@@ -268,6 +292,8 @@ CLI review (`agnosticos/docs/development/planning/cmdit.md`).
   [`../architecture/001-tables-move-when-they-grow.md`](../architecture/001-tables-move-when-they-grow.md)).
   Every renderer writes through an output session, one write(2) per call
   ([`../architecture/002-every-write-goes-through-an-output-session.md`](../architecture/002-every-write-goes-through-an-output-session.md)).
+  Nothing process-wide is on the heap (1.5.3;
+  [`../architecture/003-nothing-process-wide-lives-on-the-heap.md`](../architecture/003-nothing-process-wide-lives-on-the-heap.md)).
   Both parse cores apply flags through one `_cmdit_take_flag`. The pure `cmdit_parse_argv` core is
   `/proc`- and env-free; `cmdit_dispatch_argv` is its pure verb-dispatch sibling;
   env + required run in `cmdit_finalize` (chained by `cmdit_parse`/`cmdit_dispatch`).
@@ -282,16 +308,16 @@ CLI review (`agnosticos/docs/development/planning/cmdit.md`).
 
 ## Tests
 
-- `tests/cmdit.tcyr` — **1086/1086**, in 118 group functions (1.4.0; it was one ~2,300-line
+- `tests/cmdit.tcyr` — **1343/1343**, in 141 group functions (1.4.0; it was one ~2,300-line
   `main` whose fixture names all had to be unique). The 0.1 pure-core + 0.2 modifier + 0.3 verb
   groups, plus the 1.0.0 hardening: the full output/renderer surface
-  (`cmdit_print_error` over every `CmditErr` branch incl. the short-flag sbuf path,
+  (`cmdit_print_error` over every `CmditErr` branch, one named by its letter alone,
   `cmdit_help`, `cmdit_verbs_help`, `cmdit_version`), int-overflow rejection +
   i64-max boundary, getter idx guards, negative-int parse, unknown-short /
   short-missing-value, enum prefix rejection, dispatch pre-verb-unknown + dispatch
   missing-value, `CMDIT_FLAGS_MAX`/`CMDIT_VERB_MAX` cap returns, `cmdit_new(0)`
   argv[0] adoption, and the C5/C3/C1 groups (`help_short`/`version_short` remap+disable,
-  metavar, `require_positionals_max`/`_exact`). Env positives guard on `getenv("HOME")`.
+  metavar, `require_positionals_max`/`_exact`).
   1.4.0 adds the output-session, table-growth and lookup-equivalence groups, and 1.4.2 the
   past-2-MiB argv group. 1.5.0 adds the completion file-name group, which also runs the
   generated bash script under `/bin/bash -s` through `run_bash` (fork, a pipe each way, a
@@ -300,7 +326,13 @@ CLI review (`agnosticos/docs/development/planning/cmdit.md`).
   1,118,480 hostile strings and every pair of bytes, against an oracle that decodes and tests
   the code point where the library tests byte ranges, and against a sloppy decoder that takes
   overlong forms. `run_shell` generalises `run_bash`, and the suite now sources the zsh script
-  under a stub `_arguments` (skipped with a note where `/bin/zsh` is missing).
+  under a stub `_arguments` (skipped with a note where `/bin/zsh` is missing). 1.5.3 adds the
+  heap-reset, used-memory and refused-allocation groups, the completion walk at each cursor
+  position, whole-text help and error lines, the frozen numbers, and `cmdit_parse` /
+  `cmdit_dispatch` on a real command line and environment: g139 and g140 run the suite's own
+  binary again (`rx_run`; an `argv[0]` starting with `@` makes `main` the child). g119 to g121
+  run last, because g119 resets the heap. The suite and the fuzz harness also run on aarch64
+  (`cyrius test --aarch64`, `cyrius fuzz --aarch64`, under qemu).
 - `tests/cmdit.bcyr` — **15 real benchmarks** (`cmdit_new` floor, register/parse
   subtraction, enum re-walk, dispatch before/after-verb parity, repeat accumulate, the
   1.3.2 `verb_new_floor`, the 1.3.7 `flag_find_long`, and 1.4.0's `flag_find_long_36` over
@@ -314,24 +346,24 @@ CLI review (`agnosticos/docs/development/planning/cmdit.md`).
   continued parse against a plain one, and I11, the escaper's real output read back from a
   pipe, since 1.5.1). Since 1.3.1,
   every 50th argv is long (up to 400 tokens), so the growth paths past 128 / 64 are fuzzed
-  too. Mutation-proven at 1.3.0: 8 of 9 seeded source bugs caught. The survivor (the remainder
-  slice's NULL terminator) is unobservable because fresh `alloc` memory is already zero. I9
+  too. Mutation-proven at 1.3.0: 8 of 9 seeded source bugs caught (the ninth, the remainder
+  slice's NULL terminator, shows only in used memory; the suite's g127 catches it). I9
   alone catches each of three seeded lookup bugs (1.3.7). Since 1.4.0 both fuzz handles are
   padded past 16 flags / 16 verb rows, so the tables grow inside every iteration. ~0.6 s.
 - **Poison gates:** `cyrius fuzz --poison=ab` and `CYRIUS_POISON=1 cyrius test` both pass, so
-  there is no redzone overwrite in cmdit. Neither can observe `cmdit_new`'s zeroing loop:
-  poison fills only the redzones.
+  there is no redzone overwrite in cmdit. Poison fills only the redzones, so what shows an
+  uncleared field is g127's used arena.
 
 ## Dependencies
 
 - stdlib — string, fmt, alloc, io, vec, str, syscalls, **args**, assert, bench.
   `cyrius build` prepends this whole declared set even though cmdit has no external
-  `[deps.X]`. A `--no-deps` build of smoke is ~30 KB smaller, and a normal build carries
+  `[deps.X]`. A `--no-deps` build of smoke is smaller, since a normal build carries
   `assert_*` functions that smoke never includes. `programs/` and `tests/` also include
   their stdlib explicitly; the duplicates dedupe.
 - **What the library itself needs** is the 4 compile-verified leaves in `dist/cmdit.deps`
   and in the `# Requires` block at the top of `dist/cmdit.cyr`: alloc, string, args, io.
-  `"args"` is for the `cmdit_argv`/`cmdit_parse` /proc read. `"io"` is for `getenv`, which
+  `"args"` is for the `cmdit_argv`/`cmdit_parse` command-line read. `"io"` is for `getenv`, which
   `cmdit_parse` references unconditionally via `cmdit_finalize`; pure
   `cmdit_parse_argv`-only callers link it but never invoke it. The other 6 declared modules
   serve cmdit's own programs, tests, and benchmarks.
@@ -364,8 +396,8 @@ each consumer's working tree on 2026-12-24. Every pin is **≥ 1.5.0**.
   `_argv` cores.
 - **vansh 0.2.0** — pinned `1.5.1`. One flag table, no verbs.
 
-anuenue, dig and ifran also set `path = "../cmdit"`, so a local build of theirs takes this
-working tree, not the tag.
+anuenue, dig and ifran also set `path = "../cmdit"`, which only `CYRIUS_LOCAL=1` / `--local`
+uses (cyrius 6.7.6). A plain build of theirs takes the tag.
 
 stiva and sit call `cmdit_completions`, each on a literal handle (`cmdit_new("stiva")`,
 `cmdit_new("sit")`). Neither was ever exposed to the 1.2.4 `argv[0]` injection.
@@ -374,19 +406,25 @@ stiva and sit call `cmdit_completions`, each on a literal handle (`cmdit_new("st
 
 v1.0.0 froze the API; 1.1–1.5 are all append-only on it. Every gap the 2026-10-14 survey
 pinned shipped in 1.3.x, 1.4.0 was the refactor and optimization sweep, 1.5.1 closed the three
-reports filed since 1.5.0, and 1.5.2 is a toolchain refresh. **Nothing is open.** The [roadmap](roadmap.md)'s 1.5.x
+reports filed since 1.5.0, 1.5.2 is a toolchain refresh, and 1.5.3 is the P(-1) audit. **Nothing
+is open.** The [roadmap](roadmap.md)'s 1.5.x
 section is the intake: a consumer request or issue takes the next 1.5.x number, its report
 goes in [`issues/`](issues/), and a resolved one moves to [`issues/archived/`](issues/archived/).
 
 Open, in rough order:
 
-- **owl should re-pin to 1.5.2**, for 1.5.1's verb-less scripts. It adds
+- **stiva should re-pin to 1.5.3** and regenerate its completion scripts. With 1.5.0,
+  `stiva --root=/x <TAB>` offers files instead of verbs in bash, and `stiva --root /x <TAB>`
+  does in fish.
+- **owl should re-pin to 1.5.3**, for 1.5.1's verb-less scripts. It adds
   `cmdit_enum(h, 0, "completions", 0, "bash|zsh|fish", …)` and one call. The note in its
   `src/main.cyr` points at this repo's issue, which is now in `issues/archived/`.
-- **The other re-pins are optional.** 1.5.2's bundle is 1.5.1's code. A consumer gets the
-  smaller, faster build and the `/proc`-free argv by moving its own cyrius pin to 6.7.24,
-  whichever cmdit it pins. From 1.5.0, 1.5.1 adds the C1 escaper and `cmdit_continue_on_error`.
-  The bundle compiles on pins as old as 6.6.2.
+- **The other re-pins are optional.** No other consumer has the shapes 1.5.3 repairs (none
+  uses `cmdit_required` or resets its heap). sit's completion script gains the bash and zsh
+  repairs. A consumer gets the smaller, faster build and the `/proc`-free argv by moving its
+  own cyrius pin to 6.7.24, whichever cmdit it pins. The bundle compiles on pins as old as
+  6.6.2 on Linux; `--win` needs 6.6.5, because 6.6.2 to 6.6.4 miscompile a six-argument tail
+  call there. The cx target has no argv, so only the `_argv` cores work on it.
 - **Adoption notes are filed in the 18 hand-rolled candidates' roadmaps** (2026-10-14). Each
   is a site-by-site map from that repo's CLI code to cmdit calls. klug is not worth migrating.
   - **kriya and ark** carry an appended "Update — cmdit 1.4.0" (2026-10-14): kriya's

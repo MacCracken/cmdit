@@ -8,3 +8,4 @@ Not decisions (those live in [`../adr/`](../adr/)) and not guides (those live in
 
 - [001 — The flag and verb tables move when they grow](001-tables-move-when-they-grow.md) (1.4.0)
 - [002 — Every write goes through an output session](002-every-write-goes-through-an-output-session.md) (1.4.0)
+- [003 — Nothing process-wide lives on the heap](003-nothing-process-wide-lives-on-the-heap.md) (1.5.3)

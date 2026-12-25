@@ -28,3 +28,9 @@ What follows from that:
   was buffered.
 - **The final write retries a short write and EINTR**, and stops at any other error, as the
   ignored write results did before 1.4.0.
+- **The outermost session always flushes.** "No session" is stream -1, so a renderer given
+  fd -1 (or a failed `open` on agnos; on Linux that is -errno) looks the same as none; until 1.5.3 its text stayed in the
+  buffer and came out in front of the next renderer's, on that one's stream.
+- **There is one buffer and one session for the process,** so output is one thread at a time,
+  whatever handle or stream each thread uses. The parse has process-wide state too; see
+  [003](003-nothing-process-wide-lives-on-the-heap.md).

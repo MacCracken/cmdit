@@ -135,8 +135,8 @@ fn main(): i64 {
     bench_report(b7);
 
     # 8. verb_new_floor — a verb tool's construction floor: cmdit_new + the first
-    #    cmdit_verb, which allocates and zeroes the verb table: 16 rows of 48 B since
-    #    1.4.0, all 128 (6,144 B) before. Subtract #1 for the verb table alone.
+    #    cmdit_verb, which allocates the verb table (16 rows of 48 B) and clears one row;
+    #    until 1.5.3 it cleared them all. Subtract #1 for the verb table alone.
     var b8 = bench_new("verb_new_floor");
     bench_batch_start(b8);
     var i8 = 0;
@@ -206,7 +206,7 @@ fn main(): i64 {
     var hvo = cmdit_new("tool run");
     cmdit_bool(hvo, 100, "detach", "run in the background");
     cmdit_verb_flags(ho, vo, hvo);
-    var nul = syscall(2, "/dev/null", 1, 0);
+    var nul = sys_open("/dev/null", 1, 0);
     var b11 = bench_new("help_fd_devnull");
     bench_batch_start(b11);
     var i11 = 0;
@@ -218,19 +218,19 @@ fn main(): i64 {
     cmdit_enum(hpe, 0, "color", "auto", "auto|always|never", "");
     var ape = alloc(3 * 8); store64(ape, "tool"); store64(ape + 8, "--color=purple"); store64(ape + 16, 0);
     cmdit_parse_argv(hpe, 2, ape);
-    var se2 = syscall(32, 2);
-    syscall(33, nul, 2);
+    var se2 = syscall(SYS_DUP, 2);
+    sys_dup2(nul, 2);
     var b12 = bench_new("print_error_devnull");
     bench_batch_start(b12);
     var i12 = 0;
     while (i12 < OUT) { cmdit_print_error(hpe); i12 = i12 + 1; }
     bench_batch_stop(b12, OUT);
-    syscall(33, se2, 2);
-    syscall(3, se2);
+    sys_dup2(se2, 2);
+    sys_close(se2);
     bench_report(b12);
 
-    var so1 = syscall(32, 1);
-    syscall(33, nul, 1);
+    var so1 = syscall(SYS_DUP, 1);
+    sys_dup2(nul, 1);
     var b13 = bench_new("completions_devnull");
     bench_batch_start(b13);
     var i13 = 0;
@@ -241,8 +241,8 @@ fn main(): i64 {
         i13 = i13 + 1;
     }
     bench_batch_stop(b13, OUTC);
-    syscall(33, so1, 1);
-    syscall(3, so1);
+    sys_dup2(so1, 1);
+    sys_close(so1);
     bench_report(b13);
 
     # 1.5.1: an error line for a non-ASCII token, the escaper's own path. The token is a
@@ -253,15 +253,15 @@ fn main(): i64 {
     store64(apu + 8, "--prěkladač-日本語-資料-😀.txt");
     store64(apu + 16, 0);
     cmdit_parse_argv(hpu, 2, apu);
-    var se3 = syscall(32, 2);
-    syscall(33, nul, 2);
+    var se3 = syscall(SYS_DUP, 2);
+    sys_dup2(nul, 2);
     var b14 = bench_new("print_error_utf8_devnull");
     bench_batch_start(b14);
     var i14 = 0;
     while (i14 < OUT) { cmdit_print_error(hpu); i14 = i14 + 1; }
     bench_batch_stop(b14, OUT);
-    syscall(33, se3, 2);
-    syscall(3, se3);
+    sys_dup2(se3, 2);
+    sys_close(se3);
     bench_report(b14);
 
     # 1.5.1: a tool with no verbs. owl's flag table as registered in src/main.cyr, so the
@@ -288,8 +288,8 @@ fn main(): i64 {
     cmdit_str(hl, 0, "tabs", 0, "tab width");
     cmdit_str(hl, 0, "wrap", 0, "line wrapping");
     cmdit_str(hl, 0, "line-range", 0, "lines A:B");
-    var so2 = syscall(32, 1);
-    syscall(33, nul, 1);
+    var so2 = syscall(SYS_DUP, 1);
+    sys_dup2(nul, 1);
     var b15 = bench_new("completions_verbless_devnull");
     bench_batch_start(b15);
     var i15 = 0;
@@ -300,8 +300,8 @@ fn main(): i64 {
         i15 = i15 + 1;
     }
     bench_batch_stop(b15, OUTC);
-    syscall(33, so2, 1);
-    syscall(3, so2);
+    sys_dup2(so2, 1);
+    sys_close(so2);
     bench_report(b15);
 
     return 0;

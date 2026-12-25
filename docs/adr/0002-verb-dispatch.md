@@ -82,6 +82,15 @@ an in-core verb tree.**
   that parses them, not from a second hand-kept word list (ark's). Dispatch is unchanged and
   still identify-and-return: cmdit never parses with the attached handle, and re-entry stays
   the caller's. It is one level deep, which is not the rejected in-core tree below.
+- **1.5.3** — three consequences of the one pass, written down after the
+  [2026-12-24 audit](../audit/2026-12-24-audit.md) found users could meet them unwarned. The
+  separate value of a verb's own flag counts toward its trailing-verbatim threshold, so in
+  `exec -w /app --root /x c1 ls` the dispatcher does not apply `--root`, and the verb's own
+  parse refuses it as an unknown flag (`--workdir=/app` does not count). A payload boundary on a *nested* verb cannot hold back the outer handle's globals,
+  which are already applied. And skipping the global required check for `tool add --help` goes
+  by spelling, so `cmdit_parse_verb` now checks again when the verb's parse turns out not to
+  be help. It can check only the handle it is given: with nested verbs, the outer handle's
+  required flags are the caller's to check.
 
 ## Alternatives considered
 

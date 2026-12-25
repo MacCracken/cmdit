@@ -21,7 +21,9 @@ cyrius test                                            # run tests/*.tcyr
 1. Edit `src/cmdit.cyr` (or add a new module and `include` it).
 2. Add a test case to `tests/cmdit.tcyr`.
 3. Run `cyrius test`.
-4. `cyrius distlib` to regenerate the bundle.
-5. Bump `VERSION` and add a CHANGELOG entry before tagging.
+4. Bump `VERSION` and add a CHANGELOG entry before tagging. README's status line and its
+   `[deps.cmdit]` tag name the version too.
+5. `cyrius distlib` to regenerate the bundle, after the bump: its header carries the version.
+   CI fails when it is stale.
 
 See [`../adr/template.md`](../adr/template.md) when a non-trivial design choice deserves an ADR.

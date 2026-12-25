@@ -41,6 +41,15 @@ jobs:
           mkdir -p build
           cyrius build programs/smoke.cyr build/${{ github.event.repository.name }}-smoke
 
+      - name: Bundle is current
+        # dist/cmdit.cyr is what consumers compile; this fails when src/ moved without it.
+        run: cyrius distlib --check
+
+      - name: Install zsh
+        # The suite runs the generated completion scripts in bash and zsh, and skips a shell
+        # that is not there.
+        run: command -v zsh || (sudo apt-get update && sudo apt-get install -y zsh)
+
       - name: Test
         # v5.6.28: bare `cyrius test` picks up the [build].test entry
         # AND auto-discovers tests/*.tcyr — avoids the previous
@@ -48,3 +57,7 @@ jobs:
         # stub didn't exist (Issue 1) and also wouldn't ever exercise
         # tests/${proj}.tcyr.
         run: cyrius test
+
+      - name: Fuzz
+        # Both parse cores against the grammar's invariants, from fixed seeds (about 1 s).
+        run: cyrius fuzz

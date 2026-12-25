@@ -44,7 +44,7 @@ fn main(): i64 {
     var h = cmdit_new("cmdit-completions");
     var r = cmdit_parse(h);
     if (r == CMDIT_HELP)       { cmdit_help(h); return CMDIT_EXIT_OK; }
-    if (r == CMDIT_VERSION)    { return cmdit_version(h, "cmdit-completions 1.2.0"); }
+    if (r == CMDIT_VERSION)    { return cmdit_version(h, "1.2.0"); }
     if (r == CMDIT_RESULT_ERR) { cmdit_print_error(h); return CMDIT_EXIT_USAGE; }
     if (cmdit_positional_count(h) < 1) {
         eputs("usage: cmdit-completions <bash|zsh|fish>\n");
@@ -60,5 +60,5 @@ fn main(): i64 {
     return CMDIT_EXIT_OK;
 }
 
-var exit_code = main();
-syscall(60, exit_code);
+fn _entry(): i64 { var r = main(); sys_exit(r); return 0; }
+_entry();

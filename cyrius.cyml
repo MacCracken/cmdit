@@ -14,7 +14,7 @@ output = "build/cmdit-smoke"
 modules = ["src/cmdit.cyr"]
 
 [deps]
-# "args" provides args_init/argc/argv — needed by cmdit_argv/cmdit_parse (the
-# /proc argv read). Pure consumers that pass their own array to cmdit_parse_argv
-# don't need it.
+# "args" provides args_init/argc/argv and "io" getenv: both must be in scope for the
+# bundle to compile. A consumer that passes its own array to cmdit_parse_argv never
+# calls either.
 stdlib = ["string", "fmt", "alloc", "io", "vec", "str", "syscalls", "args", "assert", "bench"]

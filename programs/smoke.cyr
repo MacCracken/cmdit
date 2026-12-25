@@ -66,9 +66,8 @@ fn main(): i64 {
     return CMDIT_EXIT_OK;
 }
 
-# BARE-CALL entry (NOT module-scope `var r = main();`) + sys_exit() — correct on
-# host AND agnos: a module-scope `var r = main()` runs main during gvar-init,
-# before cycc's init-rsp capture, so argc/argv read 0/null on agnos. sys_exit
-# wraps SYS_EXIT (0 on agnos, 60 on Linux). See docs/guides.
+# sys_exit, not a raw syscall number: exit is 60 on x86-64 Linux, 93 on aarch64 and 0 on
+# agnos. (Before cyrius 6.1.32 the call also had to be bare, as here: `var r = main();`
+# at module scope read no arguments on agnos.)
 fn _entry(): i64 { var r = main(); sys_exit(r); return 0; }
 _entry();

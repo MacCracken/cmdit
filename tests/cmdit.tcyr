@@ -27,105 +27,75 @@ fn cstreq(a, b): i64 {
 # emitter is supposed to call. Testing the predicate alone would still pass if
 # someone dropped the sanitiser call from an emitter. pipe(2) + dup2(2) on fd 1;
 # the scripts are ~1-2 KB against a 64 KB pipe buffer, so no deadlock.
-fn capture_completions(h, shell, buf, cap): i64 {
-    var pfd[8];                                  # int fds[2]
-    if (syscall(22, &pfd) != 0) { return 0 - 1; }
-    var rfd = load32(&pfd);
-    var wfd = load32(&pfd + 4);
-    var saved = syscall(32, 1);                  # dup(1)
-    syscall(33, wfd, 1);                         # dup2(wfd, 1)
-    cmdit_completions(h, shell);
-    syscall(33, saved, 1);                       # restore fd 1
-    syscall(3, wfd);
-    syscall(3, saved);
-    var n = syscall(0, rfd, buf, cap - 1);       # read
-    syscall(3, rfd);
+#
+# 1.5.3: one pair of helpers behind every capture, and stdlib wrappers in place of raw
+# x86-64 syscall numbers, so the suite runs on aarch64 too. (sys_dup is newer than the
+# oldest supported pin; SYS_DUP is not.)
+var cap_rfd = 0;                                     # the read end of the capture's pipe
+var cap_old = 0;                                     # what `fd` was before it
+
+# Send `fd` into a pipe. Returns 0, or -1 when there is none to be had.
+fn cap_open(fd): i64 {
+    var pfd[8];                                      # int fds[2]
+    if (sys_pipe(&pfd) != 0) { return 0 - 1; }
+    cap_rfd = load32(&pfd);
+    cap_old = syscall(SYS_DUP, fd);
+    sys_dup2(load32(&pfd + 4), fd);
+    sys_close(load32(&pfd + 4));
+    return 0;
+}
+
+# Put `fd` back and read what it was sent into `buf`, as a cstr. Returns the length.
+fn cap_close(fd, buf, cap): i64 {
+    sys_dup2(cap_old, fd);
+    sys_close(cap_old);
+    var n = sys_read(cap_rfd, buf, cap - 1);
+    sys_close(cap_rfd);
     if (n < 0) { n = 0; }
     store8(buf + n, 0);
     return n;
+}
+
+# cmdit_completions(h, shell)'s stdout.
+fn capture_completions(h, shell, buf, cap): i64 {
+    if (cap_open(1) != 0) { return 0 - 1; }
+    cmdit_completions(h, shell);
+    return cap_close(1, buf, cap);
 }
 
 # 1.3.1: the same capture on fd 2, for cmdit_print_error's exact line.
 fn capture_print_error(h, buf, cap): i64 {
-    var pfd[8];                                  # int fds[2]
-    if (syscall(22, &pfd) != 0) { return 0 - 1; }
-    var rfd = load32(&pfd);
-    var wfd = load32(&pfd + 4);
-    var saved = syscall(32, 2);                  # dup(2)
-    syscall(33, wfd, 2);                         # dup2(wfd, 2)
+    if (cap_open(2) != 0) { return 0 - 1; }
     cmdit_print_error(h);
-    syscall(33, saved, 2);                       # restore fd 2
-    syscall(3, wfd);
-    syscall(3, saved);
-    var n = syscall(0, rfd, buf, cap - 1);       # read
-    syscall(3, rfd);
-    if (n < 0) { n = 0; }
-    store8(buf + n, 0);
-    return n;
+    return cap_close(2, buf, cap);
 }
 
-# 1.3.3: capture cmdit_help (fd 2) and cmdit_version (fd 1) output, as above.
+# 1.3.3: cmdit_help's stderr.
 fn capture_help(h, buf, cap): i64 {
-    var pfd[8];
-    if (syscall(22, &pfd) != 0) { return 0 - 1; }
-    var rfd = load32(&pfd);
-    var wfd = load32(&pfd + 4);
-    var saved = syscall(32, 2);
-    syscall(33, wfd, 2);
+    if (cap_open(2) != 0) { return 0 - 1; }
     cmdit_help(h);
-    syscall(33, saved, 2);
-    syscall(3, wfd);
-    syscall(3, saved);
-    var n = syscall(0, rfd, buf, cap - 1);
-    syscall(3, rfd);
-    if (n < 0) { n = 0; }
-    store8(buf + n, 0);
-    return n;
+    return cap_close(2, buf, cap);
 }
 
 # 1.3.5: capture one renderer's output on `fd`. which: 0 help_fd, 1 help_flags_fd,
 # 2 verbs_help_fd (each called with `fd`); 3 help, 4 help_flags, 5 verbs_help (the
 # stderr wrappers; capture with fd 2).
 fn capture_render(h, which, fd, buf, cap): i64 {
-    var pfd[8];
-    if (syscall(22, &pfd) != 0) { return 0 - 1; }
-    var rfd = load32(&pfd);
-    var wfd = load32(&pfd + 4);
-    var saved = syscall(32, fd);
-    syscall(33, wfd, fd);
+    if (cap_open(fd) != 0) { return 0 - 1; }
     if (which == 0) { cmdit_help_fd(h, fd); }
     if (which == 1) { cmdit_help_flags_fd(h, fd); }
     if (which == 2) { cmdit_verbs_help_fd(h, fd); }
     if (which == 3) { cmdit_help(h); }
     if (which == 4) { cmdit_help_flags(h); }
     if (which == 5) { cmdit_verbs_help(h); }
-    syscall(33, saved, fd);
-    syscall(3, wfd);
-    syscall(3, saved);
-    var n = syscall(0, rfd, buf, cap - 1);
-    syscall(3, rfd);
-    if (n < 0) { n = 0; }
-    store8(buf + n, 0);
-    return n;
+    return cap_close(fd, buf, cap);
 }
 
 # Capture cmdit_version(h, v)'s stdout into buf.
 fn capture_version(h, v, buf, cap): i64 {
-    var pfd[8];
-    if (syscall(22, &pfd) != 0) { return 0 - 1; }
-    var rfd = load32(&pfd);
-    var wfd = load32(&pfd + 4);
-    var saved = syscall(32, 1);
-    syscall(33, wfd, 1);
+    if (cap_open(1) != 0) { return 0 - 1; }
     cmdit_version(h, v);
-    syscall(33, saved, 1);
-    syscall(3, wfd);
-    syscall(3, saved);
-    var n = syscall(0, rfd, buf, cap - 1);
-    syscall(3, rfd);
-    if (n < 0) { n = 0; }
-    store8(buf + n, 0);
-    return n;
+    return cap_close(1, buf, cap);
 }
 
 # --- 1.5.0: run a generated bash script for real -------------------------------
@@ -135,7 +105,7 @@ fn pipe_write_all(fd, s): i64 {
     var n = strlen(s);
     var off = 0;
     while (off < n) {
-        var w = syscall(1, fd, s + off, n - off);                 # write
+        var w = sys_write(fd, s + off, n - off);                 # write
         if (w <= 0) { return 0 - 1; }
         off = off + w;
     }
@@ -145,23 +115,25 @@ fn pipe_write_all(fd, s): i64 {
 # `<shell> [opt] -s` reads `first` and then `second` from a pipe on its stdin, and its
 # stdout comes back in `out`. Only these fixed bytes reach the shell: no argv and no
 # command string is built from anything. Both are a few KB against a 64 KB pipe buffer,
-# so writing them all before reading cannot block. `opt` is one option, or 0. Returns
-# the bytes read, or -1 when the shell is missing or a pipe or fork fails.
+# so writing them all before reading cannot block. `opt` is one option, or 0. A script that
+# loops for ever ends after 10 s of CPU, so it fails its test: without the limit it hung the
+# suite, and went on using a core after the suite was killed. Returns the bytes read, or -1
+# when the shell is missing or a pipe or fork fails.
 fn run_shell(shell, opt, first, second, out, cap): i64 {
-    if (syscall(21, shell, 1) != 0) { return 0 - 1; }             # access(X_OK)
+    if (sys_access(shell, 1) != 0) { return 0 - 1; }             # access(X_OK)
     var ip[8];                                                    # int fds[2]: bash's stdin
     var op[8];                                                    # int fds[2]: bash's stdout
-    if (syscall(22, &ip) != 0) { return 0 - 1; }                  # pipe
-    if (syscall(22, &op) != 0) { return 0 - 1; }
-    var pid = syscall(57);                                        # fork
+    if (sys_pipe(&ip) != 0) { return 0 - 1; }                  # pipe
+    if (sys_pipe(&op) != 0) { return 0 - 1; }
+    var pid = sys_fork();                                        # fork
     if (pid < 0) { return 0 - 1; }
     if (pid == 0) {
-        syscall(33, load32(&ip), 0);                              # dup2: stdin
-        syscall(33, load32(&op + 4), 1);                          # dup2: stdout
-        syscall(3, load32(&ip));
-        syscall(3, load32(&ip + 4));
-        syscall(3, load32(&op));
-        syscall(3, load32(&op + 4));
+        sys_dup2(load32(&ip), 0);                              # dup2: stdin
+        sys_dup2(load32(&op + 4), 1);                          # dup2: stdout
+        sys_close(load32(&ip));
+        sys_close(load32(&ip + 4));
+        sys_close(load32(&op));
+        sys_close(load32(&op + 4));
         var av[32];
         store64(&av, shell);
         var ac = 1;
@@ -171,32 +143,36 @@ fn run_shell(shell, opt, first, second, out, cap): i64 {
         var ev[16];
         store64(&ev, "PATH=/usr/bin:/bin");
         store64(&ev + 8, 0);
-        syscall(59, shell, &av, &ev);                             # execve
-        syscall(60, 127);                                         # exit: only if exec failed
+        sys_execve(shell, &av, &ev);                             # execve
+        sys_exit(127);                                         # exit: only if exec failed
     }
-    syscall(3, load32(&ip));
-    syscall(3, load32(&op + 4));
+    sys_close(load32(&ip));
+    sys_close(load32(&op + 4));
     var wfd = load32(&ip + 4);
+    pipe_write_all(wfd, "ulimit -t 10\n");
     pipe_write_all(wfd, first);
     pipe_write_all(wfd, second);
-    syscall(3, wfd);
+    sys_close(wfd);
     var rfd = load32(&op);
     var n = 0;
     var r = 1;
     while (r > 0 && n < cap - 1) {
-        r = syscall(0, rfd, out + n, cap - 1 - n);                # read to EOF
+        r = sys_read(rfd, out + n, cap - 1 - n);                # read to EOF
         if (r > 0) { n = n + r; }
     }
-    syscall(3, rfd);
+    sys_close(rfd);
     var st[8];
-    syscall(61, pid, &st, 0, 0);                                  # wait4
+    sys_waitpid(pid, &st, 0);                                  # wait4
     store8(out + n, 0);
     return n;
 }
 
-# 1.5.0: the generated bash `script`, then a `driver` that exercises it.
+# 1.5.0: the generated bash `script`, then a `driver` that exercises it. The version is set,
+# so what the script does for bash 3.2 depends on the driver and not on the host's bash. That
+# says nothing on whether a real 3.2 can read the script: run the suite once with the path
+# below set to one when a bash emitter changed.
 fn run_bash(script, driver, out, cap): i64 {
-    return run_shell("/bin/bash", 0, script, driver, out, cap);
+    return run_shell("/bin/bash", 0, script, cat2("BASH_VERSION=5.3.0\n", driver), out, cap);
 }
 
 # 1 when `hay` contains `needle` (both NUL-terminated).
@@ -247,14 +223,18 @@ fn cat_cstr(buf, s): i64 {
     return n + k;
 }
 
-# 1.5.0: 1 when `buf` holds the bash file branch, its three lines in a row and closing
-# the function.
+# 1.5.0: 1 when `buf` holds the bash file branch, its lines in a row and closing the
+# function. 1.5.3 added the line for bash 3.2, which g130 runs.
 fn has_file_branch(buf): i64 {
-    var a = "    compopt -o filenames 2>/dev/null\n    COMPREPLY=()\n";
-    var b = "    while IFS= read -r w; do COMPREPLY+=( \"$w\" ); done < <(compgen -f -- \"$cur\")\n}\n";
+    var a = "    compopt -o filenames 2>/dev/null || :\n    COMPREPLY=()\n";
+    var b = "    while IFS= read -r w; do\n        if [[ \"${BASH_VERSION-}\" == 3.* && ";
+    var c = "        COMPREPLY+=( \"$w\" )\n    done < <(compgen -f -- \"$cur\")\n}\n";
     var ia = index_of(buf, a);
     if (ia < 0) { return 0; }
     if (index_of(buf, b) != ia + strlen(a)) { return 0; }
+    var nl = index_of(buf + ia + strlen(a) + strlen(b), "\n");
+    if (nl < 0) { return 0; }
+    if (index_of(buf, c) != ia + strlen(a) + strlen(b) + nl + 1) { return 0; }
     return 1;
 }
 
@@ -685,12 +665,6 @@ fn g030_env_non_fatal_failure(): i64 {
     return 0;
 }
 
-# NOTE: the set-but-empty env path (getenv returns ptr to "" -> ignored for
-# int/str/enum, _cmdit_apply_env's `load8(val) != 0` guard) is an accepted
-# coverage gap: stdlib getenv reads /proc/self/environ (fixed at exec), so a
-# .tcyr cannot set an empty-valued var internally. The guard is provably
-# correct and symmetric with the tested unset path above.
-
 # range: degenerate min==max accepts only that value
 fn g031_range_degenerate_min_max(): i64 {
     test_group("range: degenerate min==max accepts only that value");
@@ -746,7 +720,7 @@ fn g034_c3_metavar_shown_defaults(): i64 {
     var amv = alloc(3 * 8); store64(amv, "tool"); store64(amv + 8, "--out"); store64(amv + 16, "real.txt");
     assert(cmdit_parse_argv(hmv, 3, amv) == CMDIT_OK, "parse with metavar'd flag OK");
     assert(cstreq(cmdit_get_str(hmv, fout), "real.txt") == 1, "metavar is cosmetic: parsing unaffected");
-    assert(cmdit_help(hmv) == 0, "cmdit_help renders <FILE>/<N> metavars + (default: out.txt)");
+    assert(cmdit_help(hmv) == 0, "cmdit_help returns 0 (the text: g136)");
     return 0;
 }
 
@@ -800,7 +774,7 @@ fn g036_err_flag_names_offending(): i64 {
 
 # end-to-end: cmdit_parse runs finalize (help short-circuits required)
 fn g037_end_end_cmdit_parse(): i64 {
-    test_group("end-to-end: cmdit_parse runs finalize (help short-circuits required)");
+    test_group("end-to-end: help short-circuits a required flag (cmdit_parse itself: g139)");
     var hz = cmdit_new("t");
     var fz = cmdit_str(hz, 0, "handle", 0, ""); cmdit_required(hz, fz);
     var avz = alloc(2 * 8); store64(avz, "t"); store64(avz + 8, "--help");
@@ -1240,7 +1214,7 @@ fn g069_limit_registering_past_cmdit(): i64 {
 
 # --- output renderers ----------------------------------------------------
 # These assert the documented return code AND, more importantly, that the
-# pointer-heavy render paths (raw entry/verb-row offsets, the sbuf[2] short
+# pointer-heavy render paths (raw entry/verb-row offsets, a lone short
 # buffer, the choice-set + Commands tails) execute without OOB. They emit to
 # stdout/stderr by design — that output noise is expected during the run.
 
@@ -1257,8 +1231,8 @@ fn g070_render_cmdit_help_renders(): i64 {
     cmdit_verb(rh, "add", "add a thing");
     var rhrm = cmdit_verb(rh, "remove", "remove a thing");
     cmdit_verb_alias(rh, rhrm, "rm");
-    assert(cmdit_help(rh) == 0, "cmdit_help: short+long/<enum>/<int>/<str>/.../(required) + Commands");
-    assert(cmdit_help_flags(rh) == 0, "cmdit_help_flags: just the flag rows (no Usage/Options/Commands wrapper)");
+    assert(cmdit_help(rh) == 0, "cmdit_help returns 0 (the text: g136)");
+    assert(cmdit_help_flags(rh) == 0, "cmdit_help_flags returns 0");
     return 0;
 }
 
@@ -1295,11 +1269,11 @@ fn g073_render_cmdit_print_error(): i64 {
     var pav2 = alloc(2 * 8); store64(pav2, "prog"); store64(pav2 + 8, "--name");
     cmdit_parse_argv(pe2, 2, pav2);
     assert(cmdit_print_error(pe2) == CMDIT_EXIT_USAGE, "MISSING_VALUE -> EXIT_USAGE");
-    var pe3 = cmdit_new("prog");                                              # BAD_INT via SHORT-only flag (sbuf path)
+    var pe3 = cmdit_new("prog");                                              # BAD_INT via a flag with only a letter
     cmdit_int(pe3, 99, 0, 1, "");
     var pav3 = alloc(3 * 8); store64(pav3, "prog"); store64(pav3 + 8, "-c"); store64(pav3 + 16, "abc");
     cmdit_parse_argv(pe3, 3, pav3);
-    assert(cmdit_print_error(pe3) == CMDIT_EXIT_USAGE, "BAD_INT (short flag named via sbuf) -> EXIT_USAGE");
+    assert(cmdit_print_error(pe3) == CMDIT_EXIT_USAGE, "BAD_INT (a flag with only a letter) -> EXIT_USAGE");
     var pe4 = cmdit_new("prog");                                              # BUNDLED (generic)
     var pav4 = alloc(2 * 8); store64(pav4, "prog"); store64(pav4 + 8, "-xy");
     cmdit_parse_argv(pe4, 2, pav4);
@@ -1368,9 +1342,8 @@ fn g074_verb_introspection(): i64 {
 # completions
 fn g075_completions(): i64 {
     test_group("completions");
-    # Only the shell selection and the failure contract are asserted here — the
-    # script bodies go to stdout, which this harness does not capture. The
-    # generated text is covered by the fuzz/program probes.
+    # The shell selection and the failure contract. The scripts themselves are compared,
+    # and run, in the completion groups further down.
     var ch = cmdit_new("demo");
     cmdit_verb(ch, "run", "Run a thing");
     assert(cmdit_completions(ch, "elvish") == 0 - 1, "unknown shell -> -1");
@@ -1999,7 +1972,9 @@ fn g096_1_3_2_argv(): i64 {
     var ah2 = cmdit_new("t");
     assert(cmdit_argv(ah1) >= 1, "the test process argv materializes");
     cmdit_argv(ah2);
-    assert(cmdit_raw_argv(ah1) == cmdit_raw_argv(ah2), "materialized once per process, shared by handles");
+    # 1.5.3: the array is each handle's own; the strings are the one block args_init read.
+    assert(cmdit_raw_argv(ah1) != cmdit_raw_argv(ah2), "each handle has its own pointer array");
+    assert(load64(cmdit_raw_argv(ah1)) == load64(cmdit_raw_argv(ah2)), "over one command line, read once");
     var aeh = cmdit_new("t");
     store64(aeh + 56, CMDIT_ERR_ARGV);
     var aebuf = alloc(256);
@@ -2817,10 +2792,10 @@ fn g109_1_3_7_per(): i64 {
     cmdit_verb_flags(pvc, pvcx, pvcxh);
     var pvb = alloc(16384);
     capture_completions(pvc, "bash", pvb, 16384);
-    assert(contains(pvb, "    local cur i w seen_verb=0 skip=0 verb=\n") == 1, "bash: declares $verb");
-    assert(contains(pvb, "        seen_verb=1; verb=\"$w\"; break\n") == 1, "bash: the walk keeps the verb");
+    assert(contains(pvb, " seen_verb=0 skip=0 verb=\n") == 1, "bash: declares $verb");
+    assert(contains(pvb, "        seen_verb=1; verb=\"$w\"\n") == 1, "bash: the walk keeps the verb");
     assert(index_of(pvb, "    for (( i=1;") >= 0
-      && index_of(pvb, "    for (( i=1;") < index_of(pvb, "    if [[ \"$cur\" == -* ]]; then\n"),
+      && index_of(pvb, "    for (( i=1;") < index_of(pvb, "    if [[ $dd -eq 0 && $fresh -eq 1 && "),
       "bash: the walk runs before the flag branch, which needs the verb");
     assert(contains(pvb, "        case \"$verb\" in\n            install) flags=\"$flags --force --group\" ;;\n") == 1,
       "bash: install's flags join the globals, without its own --help/--version");
@@ -2831,9 +2806,9 @@ fn g109_1_3_7_per(): i64 {
     assert(contains(pvb, "    local flags='--help --version --no-color --root'\n") == 1,
       "bash: the global list is unchanged");
     capture_completions(pvc, "zsh", pvb, 16384);
-    assert(contains(pvb, "    local i seen=0 skip=0 w verb\n") == 1, "zsh: declares verb");
-    assert(contains(pvb, "        seen=1; verb=$w; break\n") == 1, "zsh: the walk keeps the verb");
-    var pvk1 = cat2("    elif [[ $PREFIX == -* ]]; then\n        case $verb in\n",
+    assert(contains(pvb, "    local i seen=0 skip=0 dd=0 w verb\n") == 1, "zsh: declares verb");
+    assert(contains(pvb, "        seen=1; verb=$w\n    done\n") == 1, "zsh: the walk keeps the verb");
+    var pvk1 = cat2("    elif (( ! dd )) && [[ $PREFIX == -* ]]; then\n        case $verb in\n",
       "            install) compadd -- --help --version --force --group ;;\n");
     assert(contains(pvb, pvk1) == 1,
       "zsh: install's whole flag list on a word starting with -");
@@ -2867,7 +2842,7 @@ fn g109_1_3_7_per(): i64 {
     assert(contains(pvb, "secret") == 0 && contains(pvb, "zzz") == 0 && contains(pvb, "a$(id)") == 0,
       "fish: hidden verbs, unsafe verbs and unsafe flags are left out");
 
-    test_group("1.3.7 completions without per-verb flags keep the 1.3.6 script");
+    test_group("1.3.7 completions without per-verb flags emit no per-verb lines");
     var pve = cmdit_new("ark");
     cmdit_bool(pve, 0, "no-color", "");
     cmdit_verb(pve, "install", "");
@@ -2875,14 +2850,13 @@ fn g109_1_3_7_per(): i64 {
     cmdit_verb_hidden(pve, pveh);
     cmdit_verb_flags(pve, pveh, pvcbh);
     capture_completions(pve, "bash", pvb, 16384);
-    assert(contains(pvb, "    local cur i w seen_verb=0 skip=0\n") == 1 && contains(pvb, " verb=") == 0
+    assert(contains(pvb, " seen_verb=0 skip=0\n") == 1 && contains(pvb, " verb=") == 0
       && contains(pvb, "case") == 0, "bash: a handle attached only to a hidden verb changes nothing");
-    assert(index_of(pvb, "    if [[ \"$cur\" == -* ]]; then\n") >= 0
-      && index_of(pvb, "    if [[ \"$cur\" == -* ]]; then\n") < index_of(pvb, "    for (( i=1;"),
-      "bash: the 1.3.6 order, flag branch first");
+    assert(index_of(pvb, "    if [[ $dd -eq 0 && $fresh -eq 1 && ") > index_of(pvb, "    for (( i=1;"),
+      "bash: the walk first, which finds the -- (1.5.3)");
     capture_completions(pve, "zsh", pvb, 16384);
     assert(contains(pvb, "    local i seen=0 skip=0 w\n") == 1 && contains(pvb, "verb=") == 0
-      && contains(pvb, "elif") == 0, "zsh: unchanged");
+      && contains(pvb, "elif [[") == 0 && contains(pvb, "dd") == 0, "zsh: no verb kept, no flag branch");
     capture_completions(pve, "fish", pvb, 16384);
     assert(contains(pvb, "__fish_seen_subcommand_from") == 0, "fish: unchanged");
 
@@ -2911,9 +2885,9 @@ fn g109_1_3_7_per(): i64 {
 # 1.4.0: the output-session sequences the buffering tests capture on fd 1.
 fn ob_probe(mode, h): i64 {
     if (mode == 0) {                                 # the caller writes around a renderer
-        syscall(1, 1, "pre|", 4);
+        sys_write(1, "pre|", 4);
         cmdit_version(h, "1");
-        syscall(1, 1, "|post", 5);
+        sys_write(1, "|post", 5);
     }
     if (mode == 1) {                                 # a session nested on the same stream
         var p1 = _cmdit_out_begin(1);
@@ -2925,9 +2899,9 @@ fn ob_probe(mode, h): i64 {
         _cmdit_out_end(p1);
     }
     if (mode == 2) {                                 # a session nested on another stream
-        var nul = syscall(2, "/dev/null", 1, 0);
-        var se = syscall(32, 2);
-        syscall(33, nul, 2);
+        var nul = sys_open("/dev/null", 1, 0);
+        var se = syscall(SYS_DUP, 2);
+        sys_dup2(nul, 2);
         var q1 = _cmdit_out_begin(1);
         _cmdit_oprint("A");
         var q2 = _cmdit_out_begin(2);
@@ -2935,22 +2909,22 @@ fn ob_probe(mode, h): i64 {
         _cmdit_out_end(q2);
         _cmdit_oprint("B");
         _cmdit_out_end(q1);
-        syscall(33, se, 2);
-        syscall(3, se);
-        syscall(3, nul);
+        sys_dup2(se, 2);
+        sys_close(se);
+        sys_close(nul);
     }
     if (mode == 3) {                                 # a write to another stream mid-session
-        var nul3 = syscall(2, "/dev/null", 1, 0);
-        var se3 = syscall(32, 2);
-        syscall(33, nul3, 2);
+        var nul3 = sys_open("/dev/null", 1, 0);
+        var se3 = syscall(SYS_DUP, 2);
+        sys_dup2(nul3, 2);
         var r1 = _cmdit_out_begin(1);
         _cmdit_oprint("A");
         _cmdit_eprint("E");
         _cmdit_oprint("B");
         _cmdit_out_end(r1);
-        syscall(33, se3, 2);
-        syscall(3, se3);
-        syscall(3, nul3);
+        sys_dup2(se3, 2);
+        sys_close(se3);
+        sys_close(nul3);
     }
     if (mode == 4) {                                 # pieces up to and past the buffer
         var big = alloc(6001);
@@ -2968,28 +2942,26 @@ fn ob_probe(mode, h): i64 {
         _cmdit_oprint(">");
         _cmdit_out_end(w1);
     }
+    if (mode == 5) {                                 # the last piece fills the buffer exactly
+        var x1 = _cmdit_out_begin(1);
+        var fill = alloc(4089);
+        memset(fill, 48, 4089);
+        _cmdit_write(1, fill, 4089);
+        _cmdit_write(1, "abcdefg\xA5", 7);           # 7 bytes: a whole word would be one too many
+        ob_past = load8(&_cmdit_ob + 4096);
+        _cmdit_out_end(x1);
+    }
     return 0;
 }
 
 var ob_peak = 0;                                     # mode 4: the most the buffer held
+var ob_past = 0;                                     # ob_probe(5): the byte after the buffer
 
 # 1.4.0: capture fd 1 around ob_probe(mode, h).
 fn capture_probe(mode, h, buf, cap): i64 {
-    var pfd[8];
-    if (syscall(22, &pfd) != 0) { return 0 - 1; }
-    var rfd = load32(&pfd);
-    var wfd = load32(&pfd + 4);
-    var saved = syscall(32, 1);
-    syscall(33, wfd, 1);
+    if (cap_open(1) != 0) { return 0 - 1; }
     ob_probe(mode, h);
-    syscall(33, saved, 1);
-    syscall(3, wfd);
-    syscall(3, saved);
-    var n = syscall(0, rfd, buf, cap - 1);
-    syscall(3, rfd);
-    if (n < 0) { n = 0; }
-    store8(buf + n, 0);
-    return n;
+    return cap_close(1, buf, cap);
 }
 
 # 1 when no output session is open and nothing is left in the buffer.
@@ -3018,6 +2990,9 @@ fn g110_1_4_0_buffered_output(): i64 {
       && load8(obb + obpn - 1) == 62, "in order");
     assert(ob_peak <= 4096, "and the buffer never held more than its 4096 bytes");
     assert(ob_idle() == 1, "no session is left open");
+    obpn = capture_probe(5, obh, obb, 16384);
+    assert(obpn == 4096 && load8(obb + 4095) == 103, "a piece that fills the buffer to its last byte arrives whole");
+    assert(ob_past != 0xA5, "and nothing is written past the end");
     # Past the 4096-byte buffer: 50 flags with ~100-byte help each.
     var obl = cmdit_new("big");
     var obk = 0;
@@ -3392,8 +3367,8 @@ fn esc_lax_clean(p): i64 {
 fn esc_run(fd, s): i64 {
     _cmdit_ob_n = 0;
     _cmdit_print_esc(fd, s);
-    store8(_cmdit_ob + _cmdit_ob_n, 0);
-    return _cmdit_ob;
+    store8(&_cmdit_ob + _cmdit_ob_n, 0);
+    return &_cmdit_ob;
 }
 
 # One string through every check. Returns the failures.
@@ -3460,7 +3435,7 @@ fn g116_1_5_1_escaper_c1(): i64 {
     # the edges of the UTF-8 table, in every order up to length 5.
     var alpha = "\x1b\x7f\x41\x80\x9b\x9f\xa0\xbf\xc0\xc2\xc4\xe0\xed\xf0\xf4\xf5";
     var na = strlen(alpha);
-    var nul = syscall(2, "/dev/null", 1, 0);
+    var nul = sys_open("/dev/null", 1, 0);
     var prev = _cmdit_out_begin(nul);
     var s = alloc(16);
     var keep = alloc(32);
@@ -3515,7 +3490,7 @@ fn g116_1_5_1_escaper_c1(): i64 {
     assert(pbad == 0, "and each holds the contract");
     _cmdit_ob_n = 0;
     _cmdit_out_end(prev);
-    syscall(3, nul);
+    sys_close(nul);
     return 0;
 }
 
@@ -3818,21 +3793,19 @@ fn g118_1_5_1_verbless_completions(): i64 {
     capture_completions(h, "bash", b, 16384);
     assert(contains(b, "verbs") == 0, "no verb list");
     assert(contains(b, "seen_verb") == 0, "no verb walk");
-    assert(contains(b, "valueflags") == 0, "and nothing for it to skip");
     assert(has_file_branch(b) == 1, "the 1.5.0 file branch, whole");
     assert(contains(b, "    local flags='--help --version --number --color --output --jobs --header --hdr'\n") == 1,
       "the flag list");
-    var arm = cat2("        --color|-c) COMPREPLY=( $(compgen -W 'auto always never' ",
-      "-- \"$cur\") ); return 0 ;;\n");
+    var arm = cat2("        *[[:space:]]--color|*[[:space:]]-c) COMPREPLY=( $(compgen -W 'auto always never' ",
+      "-- \"$cur\") ) || :; return 0 ;;\n");
     assert(contains(b, arm) == 1, "an enum's choices, under both spellings");
-    assert(contains(b, "|--hdr") == 0 && contains(b, "--output|") == 0, "only an enum has an arm");
+    assert(contains(b, "]--hdr") == 0 && contains(b, "]--output") == 0, "only an enum has an arm");
     assert(index_of(b, "esac\n") < index_of(b, "compopt"), "choices come before the file branch");
-    assert(index_of(b, "compgen -W \"$flags\"") < index_of(b, "local prev"), "and after the flags");
+    assert(index_of(b, "compgen -W \"$flags\"") < index_of(b, "case \"$prev\""), "and after the flags");
     h = cmdit_new("t");
     cmdit_bool(h, 0, "plain", "");
     capture_completions(h, "bash", b, 16384);
     assert(contains(b, "case") == 0 && contains(b, "esac") == 0, "no enum: no case at all");
-    assert(contains(b, "prev") == 0, "and nothing that looks back a word");
 
     # Run it. The issue's table, then what it did not reach.
     h = vl_handle();
@@ -3869,7 +3842,7 @@ fn g118_1_5_1_verbless_completions(): i64 {
     capture_completions(h, "zsh", b, 16384);
     var wz = alloc(1024);
     store8(wz, 0);
-    cat_cstr(wz, "#compdef t\n_t() {\n    _arguments -S \\\n");
+    cat_cstr(wz, "#compdef t\n_cmdit_t() {\n    _arguments -S \\\n");
     cat_cstr(wz, "        '-h[show this help and exit]' \\\n        '--help[show this help and exit]' \\\n");
     cat_cstr(wz, "        '-V[print version and exit]' \\\n        '--version[print version and exit]' \\\n");
     cat_cstr(wz, "        '-n[number the lines]' \\\n        '--number[number the lines]' \\\n");
@@ -3881,12 +3854,14 @@ fn g118_1_5_1_verbless_completions(): i64 {
     cat_cstr(wz, "        '*-H[it'\\''s a back\\\\slash\\\\]:value:_files' \\\n");
     cat_cstr(wz, "        '*--header=[it'\\''s a back\\\\slash\\\\]:value:_files' \\\n");
     cat_cstr(wz, "        '*--hdr=[it'\\''s a back\\\\slash\\\\]:value:_files' \\\n");
-    cat_cstr(wz, "        '*:file:_files'\n}\n_t \"$@\"\n");
+    cat_cstr(wz, "        '*:file:_files'\n}\n");
+    cat_cstr(wz, "if (( ${+compstate} )); then _cmdit_t \"$@\"; elif (( ${+functions[compdef]} )); ");
+    cat_cstr(wz, "then compdef _cmdit_t t; fi\n");
     assert(cstreq(b, wz) == 1, "the script, whole");
     # Source it under a stub _arguments, so what the SHELL delivers is what is checked:
     # the quoting has to survive zsh's own parse.
     var zo = alloc(4096);
-    var stub = "_arguments() { print -rl -- \"$@\" }\n";
+    var stub = "typeset -A compstate\n_arguments() { print -rl -- \"$@\" }\n";
     var zn = run_shell("/bin/zsh", "-f", stub, b, zo, 4096);
     if (zn < 0) {
         println("  (skipped the zsh run: no /bin/zsh)");
@@ -3943,19 +3918,20 @@ fn g118_1_5_1_verbless_completions(): i64 {
     h = cmdit_new("t");
     cmdit_enum(h, 99, "a b", 0, "x|y", "");
     capture_completions(h, "bash", b, 16384);
-    assert(contains(b, "        -c) COMPREPLY") == 1, "a flag the whitelist drops the long name of keeps its short");
+    assert(contains(b, "        *[[:space:]]-c) COMPREPLY") == 1,
+      "a flag the whitelist drops the long name of keeps its short");
     h = cmdit_new("t");
     var fa = cmdit_enum(h, 0, "a b", 0, "x|y", "");
     cmdit_long_alias(h, fa, "okay");
     capture_completions(h, "bash", b, 16384);
-    assert(contains(b, "        --okay) COMPREPLY") == 1, "and a second long name can carry the arm alone");
+    assert(contains(b, "        *[[:space:]]--okay) COMPREPLY") == 1, "and a second long name can carry the arm alone");
 
-    test_group("1.5.1 a tool with a verb keeps its 1.5.0 script");
+    test_group("1.5.1 a tool with a verb keeps the verb layout");
     h = cmdit_new("t");
     cmdit_enum(h, 99, "color", "auto", "auto|always|never", "when");
     cmdit_verb(h, "run", "go");
     capture_completions(h, "bash", b, 16384);
-    assert(contains(b, "local cur i w seen_verb=0 skip=0\n") == 1, "bash: the verb walk");
+    assert(contains(b, " seen_verb=0 skip=0\n") == 1, "bash: the verb walk");
     assert(contains(b, "local verbs='run'\n") == 1, "bash: the verb list");
     assert(contains(b, "COMPREPLY=( $(compgen -W 'auto") == 0, "bash: no enum arm");
     capture_completions(h, "zsh", b, 16384);
@@ -3963,7 +3939,7 @@ fn g118_1_5_1_verbless_completions(): i64 {
     assert(contains(b, "_arguments") == 0, "zsh: no _arguments");
     capture_completions(h, "fish", b, 16384);
     assert(contains(b, "complete -c t -f\n") == 1, "fish: the global -f");
-    assert(contains(b, "complete -c t -n __fish_use_subcommand -a 'run' -d 'go'\n") == 1, "fish: the verb");
+    assert(contains(b, "complete -c t -n __fish_use_subcommand_t -a 'run' -d 'go'\n") == 1, "fish: the verb");
     assert(contains(b, "-x -a") == 0, "fish: no enum choices");
     var vt = cmdit_new("t");
     var vr = cmdit_verb(vt, "run", "go");
@@ -3985,12 +3961,1924 @@ fn g118_1_5_1_verbless_completions(): i64 {
     assert(contains(b, " -f\n") == 0 && contains(b, "secret") == 0, "fish: the same");
     return 0;
 }
+# --- 1.5.3 helpers -----------------------------------------------------------------
+
+# 1 when each of the `n` bytes at `p` is `c`.
+fn all_bytes(p, n, c): i64 {
+    var i = 0;
+    while (i < n) {
+        if (load8(p + i) != c) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+
+# 1 when a fresh handle's cmdit_argv is the `n` strings of `want`, NULL-terminated.
+fn argv_is(want, n): i64 {
+    var h = cmdit_new("t");
+    if (cmdit_argv(h) != n) { return 0; }
+    var a = cmdit_raw_argv(h);
+    if (a == 0) { return 0; }
+    var i = 0;
+    while (i < n) {
+        var s = load64(a + i * 8);
+        if (s == 0) { return 0; }
+        if (cstreq(s, load64(want + i * 8)) == 0) { return 0; }
+        i = i + 1;
+    }
+    if (load64(a + n * 8) != 0) { return 0; }
+    return 1;
+}
+
+var rs_want: i64[256];          # the process argv, copied off the heap that these groups reset
+var rs_text: i64[2048];
+var rs_n = 0;
+
+# Copy the process argv into rs_want / rs_text.
+fn rs_save(): i64 {
+    var h = cmdit_new("t");
+    rs_n = cmdit_argv(h);
+    var a = cmdit_raw_argv(h);
+    var o = 0;
+    var i = 0;
+    while (i < rs_n) {
+        var s = load64(a + i * 8);
+        var l = strlen(s) + 1;
+        memcpy(&rs_text + o, s, l);
+        store64(&rs_want + i * 8, &rs_text + o);
+        o = o + l;
+        i = i + 1;
+    }
+    return o;
+}
+
+# Run every renderer once, into a pipe. The heap block at `mine` belongs to the caller.
+fn rs_render(): i64 {
+    var buf[4096];
+    var h = cmdit_new("tool");
+    cmdit_verb(h, "add", "x");
+    capture_version(h, "1", &buf, 4096);
+    capture_help(h, &buf, 4096);
+    capture_completions(h, "fish", &buf, 4096);
+    store64(h + _CMDIT_H_ERR, CMDIT_ERR_UNKNOWN);
+    return capture_print_error(h, &buf, 4096);
+}
+
+# 1.5.3 nothing cmdit keeps for the process is on the heap a program may reset
+fn g119_1_5_3_heap_resets(): i64 {
+    test_group("1.5.3 nothing cmdit keeps for the process is on the heap a program may reset");
+    assert(rs_save() > 0 && rs_n >= 1, "the process argv, saved off the heap");
+    assert(rs_render() > 0, "output before the reset");
+    # alloc_reset() zeroes the heap and issues it again. Before 1.5.3 the output buffer
+    # and the argv array were in it: the next line cmdit wrote landed in the program's
+    # new block, and the next parse read NULL for every argument and returned CMDIT_OK.
+    # `rs_size` covers all of the old heap, wherever cmdit's allocations were in it.
+    var rs_size = alloc_used();
+    alloc_reset();
+    var rs_mine = alloc(rs_size);
+    memset(rs_mine, 65, rs_size);
+    assert(rs_render() > 0, "output after the reset");
+    assert(all_bytes(rs_mine, rs_size, 65) == 1, "wrote nothing into the block the program holds");
+    assert(argv_is(&rs_want, rs_n) == 1, "a handle made after the reset reads the whole command line");
+    assert(all_bytes(rs_mine, rs_size, 65) == 1, "and reading it wrote nothing there either");
+    # An allocation scope (stdlib 6.7.19) is the same hazard: the first use inside it, and
+    # the scope's memory issued again after its reset, which does not zero it.
+    var rs_al = arena_allocator(262144);
+    assert(alloc_push(rs_al) == 0, "a scope opens");
+    assert(rs_render() > 0 && argv_is(&rs_want, rs_n) == 1, "output and argv inside it");
+    alloc_pop();
+    reset_via(rs_al);
+    alloc_push(rs_al);
+    var rs_held = alloc(131072);
+    alloc_pop();
+    memset(rs_held, 66, 131072);
+    assert(rs_render() > 0 && argv_is(&rs_want, rs_n) == 1, "and after the scope's reset");
+    assert(all_bytes(rs_held, 131072, 66) == 1, "wrote nothing into the scope's new block");
+    return 0;
+}
+
+# 1.5.3 a command-line block that was wiped is read again, not parsed
+fn g120_1_5_3_wiped_args(): i64 {
+    test_group("1.5.3 a command-line block that was wiped is read again, not parsed");
+    # Before stdlib 6.7.19, args_init kept the command line itself on the heap, so
+    # alloc_reset() zeroes it. This pin's is a mapping, so the wipe is done by hand.
+    rs_save();
+    var rw_len = _args_len;
+    memset(_args_base, 0, rw_len);
+    assert(argc() == rw_len, "the wiped block reads as one empty argument per byte");
+    assert(argv_is(&rs_want, rs_n) == 1, "cmdit reads the command line again");
+    var rw_base = _args_base;
+    assert(argv_is(&rs_want, rs_n) == 1 && _args_base == rw_base, "once: an intact block is not read again");
+    # Issued to a new owner: same length, same number of NULs, other bytes.
+    store8(_args_base, load8(_args_base) ^ 1);
+    assert(argv_is(&rs_want, rs_n) == 1, "one changed byte is enough");
+    store8(_args_base + _args_len - 2, load8(_args_base + _args_len - 2) ^ 1);
+    assert(argv_is(&rs_want, rs_n) == 1, "wherever it is: the last one too");
+    # The block is wiped and cannot be read again. args_init publishes nothing on failure
+    # and leaves the old block in place, so its return value has to be looked at.
+    memset(_args_base, 0, _args_len);
+    var rw_h = cmdit_new("t");
+    var rw_max = ALLOC_MAX;
+    ALLOC_MAX = 0;
+    var rw_r = cmdit_parse(rw_h);
+    ALLOC_MAX = rw_max;
+    assert(rw_r == CMDIT_RESULT_ERR && cmdit_error(rw_h) == CMDIT_ERR_ARGV, "a failed re-read is CMDIT_ERR_ARGV");
+    assert(cmdit_raw_argv(rw_h) == 0 && cmdit_positional_count(rw_h) == 0, "and nothing of the old block is parsed");
+    assert(argv_is(&rs_want, rs_n) == 1, "the next handle tries again, and gets it");
+    return 0;
+}
+
+# 1.5.3 the argv bridge: its checksum, its array, and both ways it can fail
+fn g121_1_5_3_argv_bridge(): i64 {
+    test_group("1.5.3 the argv bridge: its checksum, its array, and both ways it can fail");
+    # The checksum sees a change to any byte, in the words and in the tail, and the length.
+    var ab_buf[24];
+    memset(&ab_buf, 0, 24);
+    var ab_missed = 0;
+    var ab_n = 1;
+    while (ab_n <= 20) {
+        var ab_s = _cmdit_sum(&ab_buf, ab_n);
+        if (ab_s == 0) { ab_missed = ab_missed + 1; }
+        var ab_m = 0;                                             # every shorter run of zeros
+        while (ab_m < ab_n) {
+            if (ab_s == _cmdit_sum(&ab_buf, ab_m)) { ab_missed = ab_missed + 1; }
+            ab_m = ab_m + 1;
+        }
+        var ab_i = 0;
+        while (ab_i < 24) {
+            store8(&ab_buf + ab_i, 128);
+            var ab_same = 0;
+            if (_cmdit_sum(&ab_buf, ab_n) == ab_s) { ab_same = 1; }
+            if (ab_i < ab_n && ab_same == 1) { ab_missed = ab_missed + 1; }
+            if (ab_i >= ab_n && ab_same == 0) { ab_missed = ab_missed + 1; }
+            store8(&ab_buf + ab_i, 0);
+            ab_i = ab_i + 1;
+        }
+        ab_n = ab_n + 1;
+    }
+    assert(ab_missed == 0, "every byte inside the length counts, and none past it");
+    # The array has room for its NULL terminator: the next block starts after it.
+    var ab_h = cmdit_new("t");
+    var ab_c = cmdit_argv(ab_h);
+    var ab_next = alloc(8);
+    assert(ab_next >= cmdit_raw_argv(ab_h) + (ab_c + 1) * 8, "count + 1 slots");
+    var ab_first = cmdit_raw_argv(ab_h);
+    assert(cmdit_argv(ab_h) == ab_c && cmdit_raw_argv(ab_h) == ab_first, "a second call gives the same array");
+    # The command line is in hand, and the array is refused.
+    var ab_o = cmdit_new("t");
+    var ab_max = ALLOC_MAX;
+    ALLOC_MAX = 0;
+    var ab_r = cmdit_parse(ab_o);
+    ALLOC_MAX = ab_max;
+    assert(ab_r == CMDIT_RESULT_ERR && cmdit_error(ab_o) == CMDIT_ERR_NOMEM, "a refused array is CMDIT_ERR_NOMEM");
+    assert(cmdit_raw_argv(ab_o) == 0 && cmdit_raw_argc(ab_o) == 0, "and leaves no array behind");
+    # The first read of the process finds nothing: no block, and args_init refused.
+    var ab_base = _args_base;
+    var ab_len = _args_len;
+    _cmdit_args_sum = 0;
+    _args_base = 0;
+    _args_len = 0;
+    var ab_u = cmdit_new("t");
+    ALLOC_MAX = 0;
+    ab_r = cmdit_parse(ab_u);
+    ALLOC_MAX = ab_max;
+    assert(ab_r == CMDIT_RESULT_ERR && cmdit_error(ab_u) == CMDIT_ERR_ARGV, "an unreadable one is CMDIT_ERR_ARGV");
+    # args_init is refused, but the program had read the command line itself.
+    _args_base = ab_base;
+    _args_len = ab_len;
+    var ab_k = cmdit_new("t");
+    ALLOC_MAX = 0;
+    var ab_e = _cmdit_args_load();
+    ALLOC_MAX = ab_max;
+    assert(ab_e == CMDIT_ERR_NONE && cmdit_argv(ab_k) == ab_c, "a block the program read earlier still serves");
+    return 0;
+}
+
+# --- 1.5.3 audit repairs: parse, dispatch and errors ---------------------------------
+
+# A tool with a required global --handle and three verbs: ls, whose own flag is -h; post,
+# with a value flag --text; run, which forwards a command line (stop at positional).
+var hr_h = 0;
+var hr_vh = 0;
+var hr_req = 0;
+
+# Dispatch "t a b c d", finalize, and parse the verb's scope. Returns the result a tool
+# acts on: the first that is not CMDIT_OK.
+fn hr_go(a, b, c, d): i64 {
+    var h = cmdit_new("t");
+    hr_h = h;
+    cmdit_bool(h, 118, "verbose", "");
+    hr_req = cmdit_str(h, 0, "handle", 0, "");
+    cmdit_required(h, hr_req);
+    var ls = cmdit_verb(h, "ls", "");
+    var post = cmdit_verb(h, "post", "");
+    var run = cmdit_verb(h, "run", "");
+    var av = tav(a, b, c, d, 0);
+    var r = cmdit_dispatch_argv(h, tav_n, av);
+    hr_vh = 0;
+    if (r != CMDIT_OK) { return r; }
+    r = cmdit_finalize(h);
+    if (r != CMDIT_OK) { return r; }
+    var vh = cmdit_new("t verb");
+    hr_vh = vh;
+    if (cmdit_verb_matched(h) == ls) {
+        cmdit_help_short(vh, 0);
+        cmdit_bool(vh, 104, "human", "");
+    }
+    if (cmdit_verb_matched(h) == post) { cmdit_str(vh, 0, "text", 0, ""); }
+    if (cmdit_verb_matched(h) == run) { cmdit_stop_at_positional(vh, 1); }
+    return cmdit_parse_verb(vh, h);
+}
+
+# 1 when the last hr_go was refused for the missing --handle, by name.
+fn hr_refused(r): i64 {
+    if (r != CMDIT_RESULT_ERR || hr_vh == 0) { return 0; }
+    if (cmdit_error(hr_vh) != CMDIT_ERR_REQUIRED_MISSING) { return 0; }
+    if (cmdit_error(hr_h) != CMDIT_ERR_REQUIRED_MISSING) { return 0; }
+    var buf[256];
+    capture_print_error(hr_vh, &buf, 256);
+    return cstreq(&buf, "t verb: --handle: required flag missing\n");
+}
+
+# 1.5.3 a required global is owed until the verb's own parse says the token was help
+fn g122_1_5_3_required_handoff(): i64 {
+    test_group("1.5.3 a required global is owed until the verb's own parse says the token was help");
+    # 1.3.2 let `tool ls --help` past a missing required global. It went by the token's
+    # spelling, so a verb whose own flag is -h, a verb flag's value and a forwarded command
+    # line each switched the check off, and the verb ran without the flag.
+    assert(hr_go("ls", 0, 0, 0) == CMDIT_RESULT_ERR && cmdit_error(hr_h) == CMDIT_ERR_REQUIRED_MISSING,
+      "without a help token the dispatch's finalize refuses it");
+    assert(hr_refused(hr_go("ls", "-h", 0, 0)) == 1, "-h is the verb's own flag");
+    assert(hr_refused(hr_go("post", "--text", "--help", 0)) == 1, "--help is a verb flag's value");
+    assert(hr_refused(hr_go("post", "--text", "-V", 0)) == 1, "-V is a verb flag's value");
+    assert(hr_refused(hr_go("run", "make", "--help", 0)) == 1, "--help belongs to the forwarded command");
+    # The entry belongs to the global handle. The verb handle can print it, but it is not
+    # one of the verb's own flags, and a growing table on either side must not lose it.
+    assert(cmdit_err_flag(hr_vh) == 0 - 1, "it is no flag of the verb handle");
+    assert(cmdit_err_flag(hr_h) == hr_req, "it is the global handle's --handle");
+    var hr_k = 0;
+    while (hr_k < 40) { cmdit_bool(hr_vh, 0, "x", ""); cmdit_bool(hr_h, 0, "y", ""); hr_k = hr_k + 1; }
+    assert(cmdit_err_flag(hr_vh) == 0 - 1 && cmdit_err_flag(hr_h) == hr_req, "after both tables moved");
+    assert(hr_refused(CMDIT_RESULT_ERR) == 1, "and the line still names it");
+    # The same with the verb's handle made first, so that its table is the lower one.
+    var hr_lv = cmdit_new("t ls");
+    cmdit_help_short(hr_lv, 0);
+    cmdit_bool(hr_lv, 104, "human", "");
+    var hr_lh = cmdit_new("t");
+    var hr_lq = cmdit_str(hr_lh, 0, "handle", 0, "");
+    cmdit_required(hr_lh, hr_lq);
+    cmdit_verb(hr_lh, "ls", "");
+    var hr_la = tav("ls", "-h", 0, 0, 0);
+    cmdit_dispatch_argv(hr_lh, tav_n, hr_la);
+    cmdit_finalize(hr_lh);
+    assert(cmdit_parse_verb(hr_lv, hr_lh) == CMDIT_RESULT_ERR, "refused with the verb's handle made first");
+    assert(cmdit_err_flag(hr_lv) == 0 - 1 && cmdit_err_flag(hr_lh) == hr_lq, "and the flag is still not its own");
+    # What the skip is for still works.
+    assert(hr_go("ls", "--help", 0, 0) == CMDIT_HELP, "ls --help is the verb's help");
+    assert(hr_go("post", "--text", "x", "--version") == CMDIT_VERSION, "and --version its version");
+    assert(hr_go("--handle=me", "ls", "-h", 0) == CMDIT_OK && cmdit_error(hr_vh) == CMDIT_ERR_NONE,
+      "with the global given, the verb runs");
+    assert(hr_go("post", "--text", 0, 0) == CMDIT_RESULT_ERR && cmdit_error(hr_h) == CMDIT_ERR_REQUIRED_MISSING,
+      "an ordinary verb line is refused where it always was");
+    assert(hr_go("post", "--help", "--text", 0) == CMDIT_RESULT_ERR && cmdit_error(hr_vh) == CMDIT_ERR_MISSING_VALUE,
+      "the verb's own error comes first");
+    # A caller of the pure core that has not finalized the globals owes itself that check.
+    var hr_p = cmdit_new("t");
+    cmdit_required(hr_p, cmdit_str(hr_p, 0, "handle", 0, ""));
+    cmdit_verb(hr_p, "ls", "");
+    var hr_pa = tav("ls", "-h", 0, 0, 0);
+    assert(cmdit_dispatch_argv(hr_p, tav_n, hr_pa) == CMDIT_OK, "the pure core dispatches");
+    var hr_p2 = cmdit_new("t");
+    cmdit_required(hr_p2, cmdit_str(hr_p2, 0, "handle", 0, ""));
+    cmdit_verb(hr_p2, "ls", "");
+    cmdit_dispatch_argv(hr_p2, tav_n, hr_pa);
+    assert(cmdit_finalize(hr_p2) == CMDIT_OK && cmdit_finalize(hr_p2) == CMDIT_OK, "finalizing twice changes nothing");
+    var hr_pv = cmdit_new("t ls");
+    cmdit_help_short(hr_pv, 0);
+    cmdit_bool(hr_pv, 104, "human", "");
+    assert(cmdit_parse_verb(hr_pv, hr_p) == CMDIT_OK, "and the verb's parse adds no check to it");
+    return 0;
+}
+
+# 1.5.3 a renderer pointed at fd -1 keeps nothing for the next one
+fn g123_1_5_3_fd_minus_one(): i64 {
+    test_group("1.5.3 a renderer pointed at fd -1 keeps nothing for the next one");
+    # -1 is also the session's "no stream" mark, so from 1.4.0 the close of a session on
+    # fd -1 did not flush, and the next renderer printed the text on its own stream.
+    var fm_a = cmdit_new("aaa");
+    cmdit_verb(fm_a, "add", "x");
+    var fm_b = cmdit_new("bbb");
+    var fm_buf = alloc(4096);
+    cmdit_help_fd(fm_a, 0 - 1);
+    assert(ob_idle() == 1, "nothing is held after help on fd -1");
+    capture_version(fm_b, "1", fm_buf, 4096);
+    assert(cstreq(fm_buf, "bbb 1\n") == 1, "the next version line is only itself");
+    cmdit_help_flags_fd(fm_a, 0 - 1);
+    cmdit_verbs_help_fd(fm_a, 0 - 1);
+    assert(ob_idle() == 1, "nor after the flag rows or the verb list");
+    store64(fm_b + _CMDIT_H_ERR, CMDIT_ERR_NOMEM);
+    capture_print_error(fm_b, fm_buf, 4096);
+    assert(cstreq(fm_buf, "bbb: out of memory\n") == 1, "the next error line is only itself");
+    return 0;
+}
+
+# 1.5.3 a registration the allocator refused fails the parse
+fn g124_1_5_3_refused_registration(): i64 {
+    test_group("1.5.3 a registration the allocator refused fails the parse");
+    # Since 1.4.0 the 17th flag grows the table, which can be refused after cmdit_new
+    # succeeded. The -1 was forgotten: the parse returned CMDIT_OK, a required flag was
+    # not enforced, and a default read as 0.
+    var rr_h = cmdit_new(0);
+    var rr_k = 0;
+    while (rr_k < 14) { cmdit_bool(rr_h, 0, "f", ""); rr_k = rr_k + 1; }
+    var rr_max = ALLOC_MAX;
+    ALLOC_MAX = 2000;
+    var rr_idx = cmdit_bool(rr_h, 0, "i-mean-it", "");
+    ALLOC_MAX = rr_max;
+    assert(rr_idx == 0 - 1 && cmdit_required(rr_h, rr_idx) == 0 - 1, "the 17th flag is refused");
+    assert(cmdit_flag_count(rr_h) == 16, "and the table is as it was");
+    var rr_av = tav("x", 0, 0, 0, 0);
+    assert(cmdit_parse_argv(rr_h, tav_n, rr_av) == CMDIT_RESULT_ERR, "the parse fails");
+    assert(cmdit_error(rr_h) == CMDIT_ERR_NOMEM && cmdit_positional_count(rr_h) == 0, "with NOMEM, reading nothing");
+    var rr_buf = alloc(256);
+    capture_print_error(rr_h, rr_buf, 256);
+    assert(cstreq(rr_buf, "t: out of memory\n") == 1, "and the program's name");
+    # A refused verb: its id, -1, is also cmdit_verb_matched's "no verb typed".
+    var rv_h = cmdit_new("t");
+    ALLOC_MAX = 700;
+    var rv_id = cmdit_verb(rv_h, "purge", "");
+    ALLOC_MAX = rr_max;
+    var rv_av = tav(0, 0, 0, 0, 0);
+    assert(rv_id == 0 - 1, "the first verb is refused");
+    assert(cmdit_dispatch_argv(rv_h, tav_n, rv_av) == CMDIT_RESULT_ERR, "the dispatch fails");
+    assert(cmdit_error(rv_h) == CMDIT_ERR_NOMEM, "with NOMEM");
+    # And the 17th, which has to grow the table.
+    var rg_h = cmdit_new("t");
+    rr_k = 0;
+    while (rr_k < 16) { cmdit_verb(rg_h, "v", ""); rr_k = rr_k + 1; }
+    ALLOC_MAX = 1000;
+    rv_id = cmdit_verb(rg_h, "purge", "");
+    ALLOC_MAX = rr_max;
+    assert(rv_id == 0 - 1 && cmdit_verb_count(rg_h) == 16, "the 17th verb is refused");
+    assert(cmdit_dispatch_argv(rg_h, tav_n, rv_av) == CMDIT_RESULT_ERR, "and the dispatch fails");
+    # A full table is the caller's to see, as it always was.
+    var rc_h = cmdit_new("t");
+    rr_k = 0;
+    while (rr_k < 62) { cmdit_bool(rc_h, 0, "f", ""); rr_k = rr_k + 1; }
+    assert(cmdit_bool(rc_h, 0, "g", "") == 0 - 1, "the 65th flag is refused by the cap");
+    assert(cmdit_parse_argv(rc_h, tav_n, rv_av) == CMDIT_OK, "which does not fail the parse");
+    return 0;
+}
+
+# 1.5.3 a dispatch that fails after the verb still leaves a slice to read
+fn g125_1_5_3_failed_dispatch_slice(): i64 {
+    test_group("1.5.3 a dispatch that fails after the verb still leaves a slice to read");
+    # cmdit_verb_matched said a verb matched, and cmdit_verb_argv, documented as holding
+    # its name at [0] from then on, was still 0.
+    var fd_h = cmdit_new("t");
+    cmdit_int(fd_h, 0, "count", 0, "");
+    var fd_v = cmdit_verb(fd_h, "add", "");
+    var fd_av = tav("add", "x", "--count", "abc", 0);
+    assert(cmdit_dispatch_argv(fd_h, tav_n, fd_av) == CMDIT_RESULT_ERR, "a bad global after the verb");
+    assert(cmdit_verb_matched(fd_h) == fd_v && cmdit_verb_argc(fd_h) == 1, "the verb, and a slice of one");
+    assert(cmdit_verb_argv(fd_h) != 0, "there is a slice");
+    assert(cstreq(load64(cmdit_verb_argv(fd_h)), "add") == 1, "holding its name");
+    assert(load64(cmdit_verb_argv(fd_h) + 8) == 0, "NULL-terminated");
+    var fd_vh = cmdit_new("t add");
+    cmdit_parse_verb(fd_vh, fd_h);
+    assert(cmdit_positional_count(fd_vh) == 0, "and none of the operands of a line that was refused");
+    return 0;
+}
+
+# 1.5.3 error lines name a flag whose only name is its alias, and an int past i64
+fn g126_1_5_3_error_names(): i64 {
+    test_group("1.5.3 error lines name a flag whose only name is its alias, and an int past i64");
+    var en_buf = alloc(256);
+    var en_h = cmdit_new("t");
+    var en_i = cmdit_int(en_h, 0, 0, 1, "");
+    cmdit_long_alias(en_h, en_i, "count");
+    var en_av = tav("--count", "abc", 0, 0, 0);
+    cmdit_parse_argv(en_h, tav_n, en_av);
+    capture_print_error(en_h, en_buf, 256);
+    assert(cstreq(en_buf, "t: --count: invalid integer value 'abc'\n") == 1, "the alias, when it is all there is");
+    var en_s = cmdit_new("t");
+    en_i = cmdit_int(en_s, 110, 0, 1, "");
+    cmdit_long_alias(en_s, en_i, "count");
+    cmdit_parse_argv(en_s, tav_n, en_av);
+    capture_print_error(en_s, en_buf, 256);
+    assert(cstreq(en_buf, "t: -n: invalid integer value 'abc'\n") == 1, "a short letter still comes first");
+    # cmdit_reject_flag_value took a number that does not fit for a flag.
+    var en_r = cmdit_new("t");
+    en_i = cmdit_int(en_r, 0, "rows", 1, "");
+    cmdit_reject_flag_value(en_r, en_i);
+    en_av = tav("--rows", "-99999999999999999999", 0, 0, 0);
+    assert(cmdit_parse_argv(en_r, tav_n, en_av) == CMDIT_RESULT_ERR, "a negative number past i64");
+    assert(cmdit_error(en_r) == CMDIT_ERR_BAD_INT, "is a bad int, not a missing value");
+    assert(cstreq(cmdit_err_value(en_r), "-99999999999999999999") == 1, "and is quoted");
+    en_av = tav("--rows", "-5", 0, 0, 0);
+    assert(cmdit_parse_argv(en_r, tav_n, en_av) == CMDIT_OK && cmdit_get_int(en_r, en_i) == 0 - 5, "-5 is a value");
+    en_av = tav("--rows", "-1029384756", 0, 0, 0);
+    assert(cmdit_parse_argv(en_r, tav_n, en_av) == CMDIT_OK && cmdit_get_int(en_r, en_i) == 0 - 1029384756,
+      "and so is one with every digit in it");
+    en_av = tav("--rows", "-5x", 0, 0, 0);
+    cmdit_parse_argv(en_r, tav_n, en_av);
+    assert(cmdit_error(en_r) == CMDIT_ERR_MISSING_VALUE, "-5x is refused as a flag");
+    en_av = tav("--rows", "-x", 0, 0, 0);
+    cmdit_parse_argv(en_r, tav_n, en_av);
+    assert(cmdit_error(en_r) == CMDIT_ERR_MISSING_VALUE, "and so is -x");
+    return 0;
+}
+
+# 1.5.3 a table built from memory that was already used starts clean
+fn g127_1_5_3_used_memory(): i64 {
+    test_group("1.5.3 a table built from memory that was already used starts clean");
+    # alloc's own memory is zero, so nothing could show that cmdit clears an entry's
+    # modifier fields. An arena scope (cyrius 6.7.19) hands out again what it held,
+    # with the old bytes still in it.
+    var um_a = arena_allocator(65536);
+    alloc_push(um_a);
+    var um_junk = alloc(60000);
+    memset(um_junk, 0x5A, 60000);
+    alloc_pop();
+    reset_via(um_a);
+    alloc_push(um_a);
+    var um_h = cmdit_new("t");
+    var um_k = 0;
+    var um_bad = 0;
+    # Past 16 flags and past 32, so both the first table and two grown ones are read.
+    while (um_k < 34) {
+        var um_i = cmdit_str(um_h, 0, "flag", "d", "help");
+        if (load64(_cmdit_entry(um_h, um_i) + _CMDIT_E_ATTRS) != 0) { um_bad = um_bad + 1; }
+        um_k = um_k + 1;
+    }
+    um_k = 0;
+    while (um_k < cmdit_flag_count(um_h)) {
+        var um_off = _CMDIT_E_ATTRS;
+        while (um_off < _CMDIT_ENTRY_SZ) {
+            if (load64(_cmdit_entry(um_h, um_k) + um_off) != 0) { um_bad = um_bad + 1; }
+            um_off = um_off + 8;
+        }
+        um_k = um_k + 1;
+    }
+    assert(load8(um_junk) != 0 && um_h - um_junk < 65536, "the handle sits in used memory");
+    assert(um_bad == 0, "every modifier field of all 36 flags is 0");
+    # Every field of a verb row, and of the context.
+    um_k = 0;
+    while (um_k < 18) { cmdit_verb(um_h, "v", "h"); um_k = um_k + 1; }
+    um_k = 0;
+    while (um_k < 18) {
+        var um_r = _cmdit_verb_row(um_h, um_k);
+        if (load64(um_r + _CMDIT_V_CANON) != um_k) { um_bad = um_bad + 1; }
+        var um_vo = _CMDIT_V_TRAILING;
+        while (um_vo < _CMDIT_VERB_SZ) {
+            if (load64(um_r + um_vo) != 0) { um_bad = um_bad + 1; }
+            um_vo = um_vo + 8;
+        }
+        um_k = um_k + 1;
+    }
+    assert(um_bad == 0, "and so is every row of 18 verbs");
+    var um_o = 0;
+    while (um_o < _CMDIT_CTX_SZ) {
+        if (load64(um_h + um_o) == 0x5A5A5A5A5A5A5A5A) { um_bad = um_bad + 1; }
+        um_o = um_o + 8;
+    }
+    assert(um_bad == 0, "no context field is left unset");
+    var um_v = tav("v", "x", 0, 0, 0);
+    assert(cmdit_dispatch_argv(um_h, tav_n, um_v) == CMDIT_OK, "and it parses");
+    assert(cmdit_seen(um_h, 2) == 0 && cmdit_repeat_count(um_h, 2) == 0, "with no flag given");
+    # The two arrays documented as NULL-terminated.
+    var um_n = cmdit_verb_argc(um_h);
+    assert(um_n == 2 && load64(cmdit_verb_argv(um_h) + um_n * 8) == 0, "the verb's slice ends in a NULL");
+    um_n = cmdit_argv(um_h);
+    assert(um_n > 0 && load64(cmdit_raw_argv(um_h) + um_n * 8) == 0, "and so does the raw argv");
+    alloc_pop();
+    # An arena with room for cmdit_new's first two allocations and not the third.
+    alloc_push(arena_allocator(_CMDIT_CTX_SZ + _CMDIT_FLAGS_INIT * _CMDIT_ENTRY_SZ + 256));
+    um_h = cmdit_new("t");
+    alloc_pop();
+    assert(um_h == 0, "cmdit_new: 0 when only the positional array is refused");
+    return 0;
+}
+
+# 1.5.3 the quoters, byte for byte: every escape, alone and in runs
+fn g128_1_5_3_quoters(): i64 {
+    test_group("1.5.3 the quoters, byte for byte: every escape, alone and in runs");
+    var qt_b = alloc(8192);
+    # The verb-less scripts: bash prints no help text, zsh puts it in an _arguments
+    # [explanation], fish in a single-quoted -d.
+    var qt_h = cmdit_new("t");
+    cmdit_bool(qt_h, 0, "a", "it's \\ [a]: b\\");
+    cmdit_bool(qt_h, 0, "b", "''\\\\]]");
+    cmdit_bool(qt_h, 0, "c", "plain");
+    cmdit_bool(qt_h, 0, "d", "'");
+    cmdit_bool(qt_h, 0, "e", "caf\xc3\xa9");
+    capture_completions(qt_h, "zsh", qt_b, 8192);
+    assert(contains(qt_b, "'--a[it'\\''s \\\\ \\[a\\]\\: b\\\\]' \\\n") == 1, "zsh _arguments: ' \\ [ ] and :");
+    assert(contains(qt_b, "'--b['\\'''\\''\\\\\\\\\\]\\]]' \\\n") == 1, "zsh _arguments: escapes back to back");
+    assert(contains(qt_b, "'--c[plain]' \\\n") == 1, "zsh _arguments: nothing to escape");
+    assert(contains(qt_b, "'--d['\\'']' \\\n") == 1, "zsh _arguments: one apostrophe");
+    assert(contains(qt_b, "'--e[caf\xc3\xa9]' \\\n") == 1, "zsh _arguments: UTF-8 passes through");
+    capture_completions(qt_h, "fish", qt_b, 8192);
+    assert(contains(qt_b, "-l a -d 'it'\\''s \\\\ [a]: b\\\\'\n") == 1, "fish: ' and \\ only");
+    assert(contains(qt_b, "-l b -d ''\\'''\\''\\\\\\\\]]'\n") == 1, "fish: escapes back to back");
+    assert(contains(qt_b, "-l c -d 'plain'\n") == 1, "fish: nothing to escape");
+    # A name of every odd byte: the function name and the command word.
+    var qt_n = cmdit_new("-a.b-c@d e\x01\xff'");
+    capture_completions(qt_n, "bash", qt_b, 8192);
+    assert(contains(qt_b, "\n__a_b_c_d_e____complete() {\n") == 1, "the function name is an identifier");
+    assert(contains(qt_b, "\ncomplete -F __a_b_c_d_e____complete _a.b-c_d_e___\n") == 1,
+      "and the command word is inert");
+    return 0;
+}
+
+# 1.5.3 a tool started by its path gets a script for its name
+fn g129_1_5_3_completion_name(): i64 {
+    test_group("1.5.3 a tool started by its path gets a script for its name");
+    var cn_b = alloc(8192);
+    var cn_av = tav(0, 0, 0, 0, 0);
+    store64(cn_av, "./build/my-tool");
+    var cn_h = cmdit_new(0);
+    cmdit_parse_argv(cn_h, 1, cn_av);
+    capture_completions(cn_h, "bash", cn_b, 8192);
+    assert(contains(cn_b, "\ncomplete -F _my_tool_complete my-tool\n") == 1, "bash");
+    capture_completions(cn_h, "zsh", cn_b, 8192);
+    assert(index_of(cn_b, "#compdef my-tool\n") == 0, "zsh");
+    capture_completions(cn_h, "fish", cn_b, 8192);
+    assert(contains(cn_b, "\ncomplete -c my-tool -s h -l help") == 1, "fish");
+    capture_completions(cmdit_new("/x/-DCtrue"), "bash", cn_b, 8192);
+    assert(contains(cn_b, "_complete _DCtrue\n") == 1, "a leading '-' in the last part is still mapped");
+    capture_completions(cmdit_new("/x/"), "bash", cn_b, 8192);
+    assert(contains(cn_b, "complete -F _prog_complete prog\n") == 1, "a path with no last part has no name");
+    return 0;
+}
+
+# A tool with verbs: a global bool and a value flag --root / -r, a verb run with its own
+# --detach, ps, and rm with the alias remove. `own` = 0 leaves run's own flags out.
+fn wk_handle(own): i64 {
+    var h = cmdit_new("t");
+    cmdit_bool(h, 118, "verbose", "");
+    cmdit_str(h, 114, "root", 0, "");
+    var run = cmdit_verb(h, "run", "write to C:\\temp\\");
+    cmdit_verb(h, "ps", "it's a: list");
+    cmdit_verb_alias(h, cmdit_verb(h, "rm", ""), "remove");
+    if (own == 1) {
+        var vh = cmdit_new("t run");
+        cmdit_bool(vh, 0, "detach", "");
+        cmdit_verb_flags(h, run, vh);
+    }
+    return h;
+}
+
+# 1.5.3 The calls below were recorded, not made up: a function that writes down its
+# arguments was completed at each place in bash 5.3.20, in bash 3.2.57 and behind nice with
+# bash-completion 2.11. Three versions of the script passed cases made up here, and failed
+# in a shell that called it in another way.
+#
+# c <expected> <COMP_CWORD> <COMP_POINT> <$2> <COMP_LINE> <the words>...
+# `<x>` stands for the files that begin with x. `go` makes the call, as an alias because bash
+# calls the function from the top level; after `as_wrapper` a function makes it. The shell the
+# suite starts has no locale, so a letter with an accent counts as two in COMP_POINT here.
+# bash-completion takes `@` out of COMP_WORDBREAKS, which `behind` stands for.
+fn call_driver(d): i64 {
+    cat_cstr(d, "exec 2>&1\nshopt -s expand_aliases\nN=0\ncompopt() { :; }\n");
+    cat_cstr(d, "compgen() { if [[ $1 == -f ]]; then echo \"<${@: -1}>\"; else builtin compgen \"$@\"; fi; }\n");
+    cat_cstr(d, "c() {\n    WANT=$1 COMP_CWORD=$2 COMP_POINT=$3 A=$4 COMP_LINE=$5; shift 5\n");
+    cat_cstr(d, "    COMP_WORDS=(t \"$@\"); COMPREPLY=()\n}\n");
+    cat_cstr(d, "wrapped() { _t_complete t \"$A\"; }\n");
+    cat_cstr(d, "check() {\n    N=$((N+1)); if [[ \"${COMPREPLY[*]-}\" == \"$WANT\" ]]; then return; fi\n");
+    cat_cstr(d, "    echo \"$COMP_LINE, at $COMP_POINT: [${COMPREPLY[*]-}], not [$WANT]\"\n}\n");
+    cat_cstr(d, "alias as_bash='WRAP=' as_wrapper='WRAP=1'\n");
+    cat_cstr(d, "alias behind='WRAP=1 COMP_WORDBREAKS=${COMP_WORDBREAKS//@}'\n");
+    cat_cstr(d, "alias go='if [[ -n \"${WRAP-}\" ]]; then wrapped; else _t_complete t \"$A\"; fi; check'\n");
+    return 0;
+}
+
+# bash 4 and later: words are split at `=`, `:` and `@`, and $2 is the text at the cursor
+fn calls_split(c): i64 {
+    cat_cstr(c, "c ps 1 3 p 't p' p; go\nc ps 3 13 p 't --root /x p' --root /x p; go\n");
+    cat_cstr(c, "c ps 4 13 p 't --root=/x p' --root = /x p; go\nc ps 3 11 p 't --root= p' --root = p; go\n");
+    cat_cstr(c, "c ps 4 13 p 't --root =x p' --root = x p; go\nc ps 5 10 p 't -r h:5 p' -r h : 5 p; go\n");
+    cat_cstr(c, "c ps 4 9 p 't -r h: p' -r h : p; go\nc ps 5 10 p 't -r u@h p' -r u @ h p; go\n");
+    cat_cstr(c, "c ps 4 9 p 't -r u@ p' -r u @ p; go\nc ps 3 8 p 't -r @ p' -r @ p; go\n");
+    cat_cstr(c, "c ps 6 15 p 't --root=a==b p' --root = a == b p; go\nc ps 2 6 p 't -- p' -- p; go\n");
+    cat_cstr(c, "c '<>' 2 9 '' 't --root ' --root ''; go\nc '<>' 2 9 '' 't --root=' --root =; go\n");
+    cat_cstr(c, "c '<al>' 3 11 al 't --root=al' --root = al; go\nc '<>' 3 7 '' 't -r h:' -r h :; go\n");
+    cat_cstr(c, "c '<5>' 4 8 5 't -r h:5' -r h : 5; go\nc '<p>' 3 13 p 't --verbose=p' --verbose = p; go\n");
+    cat_cstr(c, "c '<@pay>' 3 13 @pay 't --root=@pay' --root =@ pay; go\n");
+    cat_cstr(c, "c '<@>' 3 8 @ 't run u@' run u @; go\nc '<@h>' 4 9 @h 't run u@h' run u @ h; go\n");
+    cat_cstr(c, "c 'run ps rm remove' 2 5 '' 't -v ' -v ''; go\n");
+    cat_cstr(c, "c 'run ps rm remove' 3 10 '' 't --root= ' --root = ''; go\n");
+    cat_cstr(c, "c --root 2 6 --ro 't --ro=/x' --ro = /x; go\nc run 2 4 ru 't ru>log' ru '>' log; go\n");
+    cat_cstr(c, "c '<al>' 3 8 al 't run al:x' run al : x; go\nc '<al>' 3 8 al 't run al@x' run al @ x; go\n");
+    cat_cstr(c, "c '<>' 4 9 '' 't run al>log' run al '>' log; go\nc 'run rm remove' 1 3 r 't run' run; go\n");
+    cat_cstr(c, "c 'run ps rm remove' 1 2 '' 't run' run; go\nc '<a>' 2 7 a 't run al b' run al b; go\n");
+    cat_cstr(c, "c '<al>' 3 11 al 't run \xC3\xA9 al x' run '\xC3\xA9' al x; go\n");
+    cat_cstr(c, "c run 1 5 ru 't \"ru' '\"ru'; go\nc run 1 5 ru \"t 'ru' u\" \"'ru'\" u; go\n");
+    cat_cstr(c, "c '<al>' 2 9 al 't run \"al\" l' run '\"al\"' l; go\n");
+    cat_cstr(c, "c '<k=a>' 3 12 k=a 't run x \"k=a\" a' run x '\"k=a\"' a; go\n");
+    cat_cstr(c, "c '<my\\ fi>' 2 12 'my\\ fi' 't run my\\ fi' run 'my\\ fi'; go\n");
+    cat_cstr(c, "c '<a[b>' 2 9 'a[b' 't run a[b' run 'a[b'; go\n");
+    cat_cstr(c, "c '<al\\ >' 2 10 'al\\ ' 't run al\\ ' run 'al\\ '; go\nc '' 1 6 --de 't --de' --de; go\n");
+    cat_cstr(c, "c '<--de>' 3 13 --de 't run -- --de' run -- --de; go\n");
+    cat_cstr(c, "c --root 2 10 --ro 't run --ro' run --ro; go\nc '' 2 9 --ro 't -- --ro' -- --ro; go\n");
+    cat_cstr(c, "c '<al>' 2 8 al 't run al' run al; go\n");
+    cat_cstr(c, "c '<p>' 4 15 p 't --root= run p' --root = run p; go\n");
+    cat_cstr(c, "c '<@>' 3 10 @ 't --root=@pay' --root =@ pay; go\n");
+    cat_cstr(c, "c '<@>' 4 8 @ 't -r h:@x' -r h :@ x; go\nc '<>' 4 9 '' 't run al<log' run al '<' log; go\n");
+    cat_cstr(c, "c '<>' 2 6 '' 't run al' run al; go\nc '<a>' 3 11 a 't run  x  al' run x al; go\n");
+    cat_cstr(c, "c '<a>' 3 12 a 't run x[1] al' run 'x[1]' al; go\n");
+    cat_cstr(c, "c '<a[b>' 2 9 'a[b' 't run a[b]c' run 'a[b]c'; go\n");
+    cat_cstr(c, "c '<al>' 4 11 al 't run u@\"al' run u @ '\"al'; go\n");
+    cat_cstr(c, "c '<al>' 4 11 al \"t run u@'al\" run u @ \"'al\"; go\n");
+    cat_cstr(c, "c '<al>' 2 9 al \"t run 'al\" run \"'al\"; go\n");
+    cat_cstr(c, "c ps 13 40 p 't --root=/x -v -v -v -v -v -v -v -v -v p' --root = /x -v -v -v -v -v -v -v ");
+    cat_cstr(c, "-v -v p; go\nc run 2 4 ru 't ru=x' ru = x; go\nc '<p>' 3 5 p 't x=p' x = p; go\n");
+    cat_cstr(c, "c '<p>' 3 5 p 't x:p' x : p; go\nc '' 3 13 --ro 't -- run --ro' -- run --ro; go\n");
+    cat_cstr(c, "c '' 1 3 @ 't @' @; go\nc '<@>' 2 4 @ 't u@' u @; go\nc '<>' 1 3 '' 't >' '>'; go\n");
+    cat_cstr(c, "c '<>' 2 6 '' 't -v >' -v '>'; go\nc '<>' 2 7 '' 't run >' run '>'; go\n");
+    cat_cstr(c, "c '<>' 2 8 '' 't run @:' run @:; go\nc '<>' 3 9 '' 't run a:=' run a :=; go\n");
+    cat_cstr(c, "c '<>' 5 10 '' 't run a@b=' run a @ b =; go\nc '<>' 3 9 '' 't run u@=' run u @=; go\n");
+    cat_cstr(c, "c '<@>' 3 8 @ 't run u@=x' run u @= x; go\nc '<=>' 2 8 = 't run \"=' run '\"='; go\n");
+    cat_cstr(c, "c '' 1 4 = 't \"=' '\"='; go\nc '<=>' 3 11 = 't --root=\"=' --root = '\"='; go\n");
+    cat_cstr(c, "c \"<'al>\" 2 10 \"'al\" \"t run \\\"'al\" run \"\\\"'al\"; go\n");
+    cat_cstr(c, "c '<my\\ >' 3 10 'my\\ ' 't run my\\ =x' run 'my\\ ' = x; go\n");
+    cat_cstr(c, "c '<--ro>' 4 17 --ro 't run --root=--ro' run --root = --ro; go\n");
+    cat_cstr(c, "c '<--ro>' 4 16 --ro 't run -- al --ro' run -- al --ro; go\n");
+    cat_cstr(c, "c --root 4 20 --ro 't run --root -- --ro' run --root -- --ro; go\n");
+    cat_cstr(c, "c --root 5 20 --ro 't run --root=-- --ro' run --root = -- --ro; go\n");
+    cat_cstr(c, "c --root 5 15 --ro 't run a:-- --ro' run a : -- --ro; go\n");
+    cat_cstr(c, "c ps 3 13 p 't --root -r p' --root -r p; go\nc '<p>' 3 8 p 't r -v p' r -v p; go\n");
+    cat_cstr(c, "c '<p>' 2 5 p 't : p' : p; go\nc --help 3 13 --he 't -- run --he' -- run --he; go\n");
+    cat_cstr(c, "c '<x\\:l>' 2 10 'x\\:l' 't run x\\:l' run 'x\\:l'; go\n");
+    cat_cstr(c, "c '<al>' 5 13 al 't --root=a=al' --root = a = al; go\n");
+    cat_cstr(c, "c '<@h>' 6 11 @h 't run a@b@h' run a @ b @ h; go\n");
+    cat_cstr(c, "c --root 4 16 --ro 't run -r -- --ro' run -r -- --ro; go\n");
+    cat_cstr(c, "c '<p>' 5 16 p 't -r a[b]: run p' -r 'a[b]' : run p; go\n");
+    cat_cstr(c, "c '--help --version --verbose --root' 1 3 - 't -' -; go\n");
+    cat_cstr(c, "c '--help --version --verbose --root' 2 10 - 't remove -' remove -; go\n");
+    cat_cstr(c, "c '<--ro>' 4 16 --ro 't run al -- --ro' run al -- --ro; go\n");
+    cat_cstr(c, "c '<--ro>' 5 19 --ro 't run -- al -- --ro' run -- al -- --ro; go\n");
+    cat_cstr(c, "c '<--ro>' 5 21 --ro 't run --root= -- --ro' run --root = -- --ro; go\n");
+    cat_cstr(c, "c --root 3 16 --ro 't --root -- --ro' --root -- --ro; go\n");
+    cat_cstr(c, "c '--version --verbose' 4 23 --ve 't --root -- remove --ve' --root -- remove --ve; go\n");
+    cat_cstr(c, "c '--version --verbose' 2 13 --ve 't --root --ve' --root --ve; go\n");
+    cat_cstr(c, "c '<r>' 2 5 r 't r rx' r rx; go\nc '<r>' 2 5 r 't r r run' r r run; go\n");
+    cat_cstr(c, "c run 4 10 ru 't -r \xC3\xA9 ru>log' -r '\xC3\xA9' ru '>' log; go\n");
+    cat_cstr(c, "c '<a>' 3 12 a 't run al.x al.x' run al.x al.x; go\n");
+    cat_cstr(c, "c '<@h>' 4 9 @h 't run u@h\"x\"' run u @ 'h\"x\"'; go\n");
+    cat_cstr(c, "c '<>' 3 9 '' 't --root=\"my dir\"' --root = '\"my dir\"'; go\n");
+    cat_cstr(c, "c '<@my\\ f>' 4 13 '@my\\ f' 't run u@my\\ f' run u @ 'my\\ f'; go\n");
+    cat_cstr(c, "c '<@\"al dir\"/x>' 3 17 '@\"al dir\"/x' 't run @\"al dir\"/x' run @ '\"al dir\"/x'; go\n");
+    cat_cstr(c, "c '<\"al dir\"/x>' 2 16 '\"al dir\"/x' 't run \"al dir\"/x' run '\"al dir\"/x'; go\n");
+    cat_cstr(c, "c '< f>' 2 11 ' f' 't run my\" f' run 'my\" f'; go\n");
+    cat_cstr(c, "c '< f>' 2 11 ' f' 't run my\" foo\" z' run 'my\" foo\"' z; go\n");
+    cat_cstr(c, "c '<b>' 2 13 b 't run x\"a\"y\"b' run 'x\"a\"y\"b'; go\n");
+    cat_cstr(c, "c '<a\\\"b>' 2 10 'a\\\"b' 't run a\\\"b' run 'a\\\"b'; go\n");
+    cat_cstr(c, "c '<a\\\"b>' 2 11 'a\\\"b' 't run \"a\\\"b' run '\"a\\\"b'; go\n");
+    cat_cstr(c, "c '<a\\>' 2 9 'a\\' \"t run 'a\\\\\" run \"'a\\\\\"; go\n");
+    cat_cstr(c, "c \"<a'b>\" 2 12 \"a'b\" \"t run my\\\"a'b\" run \"my\\\"a'b\"; go\n");
+    cat_cstr(c, "c '<o>' 2 12 o 't run --ro\"o' run '--ro\"o'; go\n");
+    cat_cstr(c, "c ps 4 16 p 't --root=\"a b\" p' --root = '\"a b\"' p; go\nc '<p>' 2 5 p 't - p' - p; go\n");
+    cat_cstr(c, "c '<>' 2 6 '' 't run  al' run '' al; go\n");
+    cat_cstr(c, "c \"<'a\\\\'b>\" 2 11 \"'a\\\\'b\" \"t run 'a\\\\'b\" run \"'a\\\\'b\"; go\n");
+    cat_cstr(c, "c '<@>' 3 9 @ 't run u@@' run u @@; go\nc '<@h>' 4 10 @h 't run u@@h' run u @@ h; go\n");
+    cat_cstr(c, "c '--help --version --verbose --root' 1 3 - 't --root=al' --root = al; go\n");
+    return 0;
+}
+
+# bash 3.2, where it passes something else: only $2 is split
+fn calls_unsplit(c): i64 {
+    cat_cstr(c, "c ps 2 13 p 't --root=/x p' --root=/x p; go\nc ps 2 11 p 't --root= p' --root= p; go\n");
+    cat_cstr(c, "c ps 3 13 p 't --root =x p' --root =x p; go\nc ps 3 10 p 't -r h:5 p' -r h:5 p; go\n");
+    cat_cstr(c, "c ps 3 9 p 't -r h: p' -r h: p; go\nc ps 3 10 p 't -r u@h p' -r u@h p; go\n");
+    cat_cstr(c, "c ps 3 9 p 't -r u@ p' -r u@ p; go\nc ps 2 15 p 't --root=a==b p' --root=a==b p; go\n");
+    cat_cstr(c, "c '<>' 1 9 '' 't --root=' --root=; go\nc '<al>' 1 11 al 't --root=al' --root=al; go\n");
+    cat_cstr(c, "c '<>' 2 7 '' 't -r h:' -r h:; go\nc '<5>' 2 8 5 't -r h:5' -r h:5; go\n");
+    cat_cstr(c, "c '<p>' 1 13 p 't --verbose=p' --verbose=p; go\n");
+    cat_cstr(c, "c '<@pay>' 1 13 @pay 't --root=@pay' --root=@pay; go\n");
+    cat_cstr(c, "c '<@>' 2 8 @ 't run u@' run u@; go\nc '<@h>' 2 9 @h 't run u@h' run u@h; go\n");
+    cat_cstr(c, "c 'run ps rm remove' 2 10 '' 't --root= ' --root= ''; go\n");
+    cat_cstr(c, "c --root 1 6 --ro 't --ro=/x' --ro=/x; go\nc '<al>' 2 8 al 't run al:x' run al:x; go\n");
+    cat_cstr(c, "c '<al>' 2 8 al 't run al@x' run al@x; go\n");
+    cat_cstr(c, "c '<p>' 3 15 p 't --root= run p' --root= run p; go\n");
+    cat_cstr(c, "c '<@>' 1 10 @ 't --root=@pay' --root=@pay; go\nc '<@>' 2 8 @ 't -r h:@x' -r h:@x; go\n");
+    cat_cstr(c, "c '<al>' 2 11 al 't run u@\"al' run 'u@\"al'; go\n");
+    cat_cstr(c, "c '<al>' 2 11 al \"t run u@'al\" run \"u@'al\"; go\n");
+    cat_cstr(c, "c ps 11 40 p 't --root=/x -v -v -v -v -v -v -v -v -v p' --root=/x -v -v -v -v -v -v -v -v ");
+    cat_cstr(c, "-v p; go\nc run 1 4 ru 't ru=x' ru=x; go\nc '<p>' 1 5 p 't x=p' x=p; go\n");
+    cat_cstr(c, "c '<p>' 1 5 p 't x:p' x:p; go\nc '<@>' 1 4 @ 't u@' u@; go\n");
+    cat_cstr(c, "c '<>' 2 9 '' 't run a:=' run a:=; go\nc '<>' 2 10 '' 't run a@b=' run a@b=; go\n");
+    cat_cstr(c, "c '<>' 2 9 '' 't run u@=' run u@=; go\nc '<@>' 2 8 @ 't run u@=x' run u@=x; go\n");
+    cat_cstr(c, "c '<=>' 1 11 = 't --root=\"=' '--root=\"='; go\n");
+    cat_cstr(c, "c '<my\\ >' 2 10 'my\\ ' 't run my\\ =x' run 'my\\ =x'; go\n");
+    cat_cstr(c, "c '<--ro>' 2 17 --ro 't run --root=--ro' run --root=--ro; go\n");
+    cat_cstr(c, "c --root 3 20 --ro 't run --root=-- --ro' run --root=-- --ro; go\n");
+    cat_cstr(c, "c --root 3 15 --ro 't run a:-- --ro' run a:-- --ro; go\n");
+    cat_cstr(c, "c '<al>' 1 13 al 't --root=a=al' --root=a=al; go\n");
+    cat_cstr(c, "c '<@h>' 2 11 @h 't run a@b@h' run a@b@h; go\n");
+    cat_cstr(c, "c '<p>' 4 16 p 't -r a[b]: run p' -r 'a[b]:' run p; go\n");
+    cat_cstr(c, "c '<--ro>' 4 21 --ro 't run --root= -- --ro' run --root= -- --ro; go\n");
+    cat_cstr(c, "c '<@h>' 2 9 @h 't run u@h\"x\"' run 'u@h\"x\"'; go\n");
+    cat_cstr(c, "c '<>' 1 9 '' 't --root=\"my dir\"' '--root=\"my dir\"'; go\n");
+    cat_cstr(c, "c '<@\"al dir\"/x>' 2 17 '@\"al dir\"/x' 't run @\"al dir\"/x' run '@\"al dir\"/x'; go\n");
+    cat_cstr(c, "c ps 2 16 p 't --root=\"a b\" p' '--root=\"a b\"' p; go\n");
+    cat_cstr(c, "c '<>' 2 6 '' 't run  al' run al; go\nc '<@>' 2 9 @ 't run u@@' run u@@; go\n");
+    cat_cstr(c, "c '<@h>' 2 10 @h 't run u@@h' run u@@h; go\n");
+    cat_cstr(c, "c '--help --version --verbose --root' 1 3 - 't --root=al' --root=al; go\n");
+    return 0;
+}
+
+# bash-completion 2.11 behind nice or sudo: $2 is the last word of the line, and `@` does
+# not split
+fn calls_behind(c): i64 {
+    cat_cstr(c, "c ps 1 4 p ' t p' p; go\nc ps 3 14 p ' t --root /x p' --root /x p; go\n");
+    cat_cstr(c, "c ps 4 14 p ' t --root=/x p' --root = /x p; go\n");
+    cat_cstr(c, "c ps 3 12 p ' t --root= p' --root = p; go\nc ps 4 14 p ' t --root =x p' --root = x p; go\n");
+    cat_cstr(c, "c ps 5 11 p ' t -r h:5 p' -r h : 5 p; go\nc ps 4 10 p ' t -r h: p' -r h : p; go\n");
+    cat_cstr(c, "c ps 3 11 p ' t -r u@h p' -r u@h p; go\nc ps 3 10 p ' t -r u@ p' -r u@ p; go\n");
+    cat_cstr(c, "c ps 3 9 p ' t -r @ p' -r @ p; go\nc ps 6 16 p ' t --root=a==b p' --root = a == b p; go\n");
+    cat_cstr(c, "c ps 2 7 p ' t -- p' -- p; go\nc '<>' 2 10 '' ' t --root ' --root ''; go\n");
+    cat_cstr(c, "c '<>' 2 10 = ' t --root=' --root =; go\nc '<al>' 3 12 al ' t --root=al' --root = al; go\n");
+    cat_cstr(c, "c '<>' 3 8 : ' t -r h:' -r h :; go\nc '<5>' 4 9 5 ' t -r h:5' -r h : 5; go\n");
+    cat_cstr(c, "c '<p>' 3 14 p ' t --verbose=p' --verbose = p; go\n");
+    cat_cstr(c, "c '<@pay>' 3 14 @pay ' t --root=@pay' --root = @pay; go\n");
+    cat_cstr(c, "c '<u@>' 2 9 u@ ' t run u@' run u@; go\nc '<u@h>' 2 10 u@h ' t run u@h' run u@h; go\n");
+    cat_cstr(c, "c 'run ps rm remove' 2 6 '' ' t -v ' -v ''; go\n");
+    cat_cstr(c, "c 'run ps rm remove' 3 11 '' ' t --root= ' --root = ''; go\n");
+    cat_cstr(c, "c --root 2 7 /x ' t --ro=/x' --ro = /x; go\nc run 2 5 log ' t ru>log' ru '>' log; go\n");
+    cat_cstr(c, "c '<al>' 3 9 x ' t run al:x' run al : x; go\n");
+    cat_cstr(c, "c '<al>' 2 9 al@x ' t run al@x' run al@x; go\n");
+    cat_cstr(c, "c '<>' 4 10 log ' t run al>log' run al '>' log; go\n");
+    cat_cstr(c, "c 'run rm remove' 1 4 run ' t run' run; go\n");
+    cat_cstr(c, "c 'run ps rm remove' 1 3 run ' t run' run; go\nc '<a>' 2 8 b ' t run al b' run al b; go\n");
+    cat_cstr(c, "c '<al>' 3 12 x ' t run \xC3\xA9 al x' run '\xC3\xA9' al x; go\n");
+    cat_cstr(c, "c run 1 6 '\"ru' ' t \"ru' '\"ru'; go\nc run 1 6 u \" t 'ru' u\" \"'ru'\" u; go\n");
+    cat_cstr(c, "c '<al>' 2 10 l ' t run \"al\" l' run '\"al\"' l; go\n");
+    cat_cstr(c, "c '<k=a>' 3 13 a ' t run x \"k=a\" a' run x '\"k=a\"' a; go\n");
+    cat_cstr(c, "c '<my\\ fi>' 2 13 'my\\ fi' ' t run my\\ fi' run 'my\\ fi'; go\n");
+    cat_cstr(c, "c '<a[b>' 2 10 'a[b' ' t run a[b' run 'a[b'; go\n");
+    cat_cstr(c, "c '<al\\ >' 2 11 'al\\ ' ' t run al\\ ' run 'al\\ '; go\n");
+    cat_cstr(c, "c '' 1 7 --de ' t --de' --de; go\nc '<--de>' 3 14 --de ' t run -- --de' run -- --de; go\n");
+    cat_cstr(c, "c --root 2 11 --ro ' t run --ro' run --ro; go\nc '' 2 10 --ro ' t -- --ro' -- --ro; go\n");
+    cat_cstr(c, "c '<al>' 2 9 al ' t run al' run al; go\n");
+    cat_cstr(c, "c '<p>' 4 16 p ' t --root= run p' --root = run p; go\n");
+    cat_cstr(c, "c '<@>' 3 11 @pay ' t --root=@pay' --root = @pay; go\n");
+    cat_cstr(c, "c '<@>' 4 9 @x ' t -r h:@x' -r h : @x; go\n");
+    cat_cstr(c, "c '<>' 4 10 log ' t run al<log' run al '<' log; go\nc '<>' 2 7 al ' t run al' run al; go\n");
+    cat_cstr(c, "c '<a>' 3 12 al ' t run  x  al' run x al; go\n");
+    cat_cstr(c, "c '<a>' 3 13 al ' t run x[1] al' run 'x[1]' al; go\n");
+    cat_cstr(c, "c '<a[b>' 2 10 'a[b]c' ' t run a[b]c' run 'a[b]c'; go\n");
+    cat_cstr(c, "c '<al>' 2 12 'u@\"al' ' t run u@\"al' run 'u@\"al'; go\n");
+    cat_cstr(c, "c '<al>' 2 12 \"u@'al\" \" t run u@'al\" run \"u@'al\"; go\n");
+    cat_cstr(c, "c '<al>' 2 10 \"'al\" \" t run 'al\" run \"'al\"; go\n");
+    cat_cstr(c, "c ps 13 41 p ' t --root=/x -v -v -v -v -v -v -v -v -v p' --root = /x -v -v -v -v -v -v -v ");
+    cat_cstr(c, "-v -v p; go\nc run 2 5 x ' t ru=x' ru = x; go\nc '<p>' 3 6 p ' t x=p' x = p; go\n");
+    cat_cstr(c, "c '<p>' 3 6 p ' t x:p' x : p; go\nc '' 3 14 --ro ' t -- run --ro' -- run --ro; go\n");
+    cat_cstr(c, "c '' 1 4 @ ' t @' @; go\nc '' 1 5 u@ ' t u@' u@; go\nc '<>' 1 4 '>' ' t >' '>'; go\n");
+    cat_cstr(c, "c '<>' 2 7 '>' ' t -v >' -v '>'; go\nc '<>' 2 8 '>' ' t run >' run '>'; go\n");
+    cat_cstr(c, "c '<>' 3 9 : ' t run @:' run @ :; go\nc '<>' 3 10 := ' t run a:=' run a :=; go\n");
+    cat_cstr(c, "c '<>' 3 11 = ' t run a@b=' run a@b =; go\nc '<>' 3 10 = ' t run u@=' run u@ =; go\n");
+    cat_cstr(c, "c '<u@>' 3 9 x ' t run u@=x' run u@ = x; go\n");
+    cat_cstr(c, "c '<=>' 2 9 '\"=' ' t run \"=' run '\"='; go\nc '' 1 5 '\"=' ' t \"=' '\"='; go\n");
+    cat_cstr(c, "c '<=>' 3 12 '\"=' ' t --root=\"=' --root = '\"='; go\n");
+    cat_cstr(c, "c \"<'al>\" 2 11 \"\\\"'al\" \" t run \\\"'al\" run \"\\\"'al\"; go\n");
+    cat_cstr(c, "c '<my\\ >' 3 11 x ' t run my\\ =x' run 'my\\ ' = x; go\n");
+    cat_cstr(c, "c '<--ro>' 4 18 --ro ' t run --root=--ro' run --root = --ro; go\n");
+    cat_cstr(c, "c '<--ro>' 4 17 --ro ' t run -- al --ro' run -- al --ro; go\n");
+    cat_cstr(c, "c --root 4 21 --ro ' t run --root -- --ro' run --root -- --ro; go\n");
+    cat_cstr(c, "c --root 5 21 --ro ' t run --root=-- --ro' run --root = -- --ro; go\n");
+    cat_cstr(c, "c --root 5 16 --ro ' t run a:-- --ro' run a : -- --ro; go\n");
+    cat_cstr(c, "c ps 3 14 p ' t --root -r p' --root -r p; go\nc '<p>' 3 9 p ' t r -v p' r -v p; go\n");
+    cat_cstr(c, "c '<p>' 2 6 p ' t : p' : p; go\nc --help 3 14 --he ' t -- run --he' -- run --he; go\n");
+    cat_cstr(c, "c '<x\\:l>' 2 11 'x\\:l' ' t run x\\:l' run 'x\\:l'; go\n");
+    cat_cstr(c, "c '<al>' 5 14 al ' t --root=a=al' --root = a = al; go\n");
+    cat_cstr(c, "c '<a@b@h>' 2 12 a@b@h ' t run a@b@h' run a@b@h; go\n");
+    cat_cstr(c, "c --root 4 17 --ro ' t run -r -- --ro' run -r -- --ro; go\n");
+    cat_cstr(c, "c '<p>' 5 17 p ' t -r a[b]: run p' -r 'a[b]' : run p; go\n");
+    cat_cstr(c, "c '--help --version --verbose --root' 1 4 - ' t -' -; go\n");
+    cat_cstr(c, "c '--help --version --verbose --root' 2 11 - ' t remove -' remove -; go\n");
+    cat_cstr(c, "c '<--ro>' 4 17 --ro ' t run al -- --ro' run al -- --ro; go\n");
+    cat_cstr(c, "c '<--ro>' 5 20 --ro ' t run -- al -- --ro' run -- al -- --ro; go\n");
+    cat_cstr(c, "c '<--ro>' 5 22 --ro ' t run --root= -- --ro' run --root = -- --ro; go\n");
+    cat_cstr(c, "c --root 3 17 --ro ' t --root -- --ro' --root -- --ro; go\n");
+    cat_cstr(c, "c '--version --verbose' 4 24 --ve ' t --root -- remove --ve' --root -- remove --ve; go\n");
+    cat_cstr(c, "c '--version --verbose' 2 14 --ve ' t --root --ve' --root --ve; go\n");
+    cat_cstr(c, "c '<r>' 2 6 rx ' t r rx' r rx; go\nc '<r>' 2 6 run ' t r r run' r r run; go\n");
+    cat_cstr(c, "c run 4 11 log ' t -r \xC3\xA9 ru>log' -r '\xC3\xA9' ru '>' log; go\n");
+    cat_cstr(c, "c '<a>' 3 13 al.x ' t run al.x al.x' run al.x al.x; go\n");
+    cat_cstr(c, "c '<u@h>' 2 10 'u@h\"x\"' ' t run u@h\"x\"' run 'u@h\"x\"'; go\n");
+    cat_cstr(c, "c '<>' 3 10 '\"my dir\"' ' t --root=\"my dir\"' --root = '\"my dir\"'; go\n");
+    cat_cstr(c, "c '<u@my\\ f>' 2 14 'u@my\\ f' ' t run u@my\\ f' run 'u@my\\ f'; go\n");
+    cat_cstr(c, "c '<@\"al dir\"/x>' 2 18 '@\"al dir\"/x' ' t run @\"al dir\"/x' run '@\"al dir\"/x'; go\n");
+    cat_cstr(c, "c '<\"al dir\"/x>' 2 17 '\"al dir\"/x' ' t run \"al dir\"/x' run '\"al dir\"/x'; go\n");
+    cat_cstr(c, "c '< f>' 2 12 'my\" f' ' t run my\" f' run 'my\" f'; go\n");
+    cat_cstr(c, "c '< f>' 2 12 z ' t run my\" foo\" z' run 'my\" foo\"' z; go\n");
+    cat_cstr(c, "c '<b>' 2 14 'x\"a\"y\"b' ' t run x\"a\"y\"b' run 'x\"a\"y\"b'; go\n");
+    cat_cstr(c, "c '<a\\\"b>' 2 11 'a\\\"b' ' t run a\\\"b' run 'a\\\"b'; go\n");
+    cat_cstr(c, "c '<a\\\"b>' 2 12 '\"a\\\"b' ' t run \"a\\\"b' run '\"a\\\"b'; go\n");
+    cat_cstr(c, "c '<a\\>' 2 10 \"'a\\\\\" \" t run 'a\\\\\" run \"'a\\\\\"; go\n");
+    cat_cstr(c, "c \"<a'b>\" 2 13 \"my\\\"a'b\" \" t run my\\\"a'b\" run \"my\\\"a'b\"; go\n");
+    cat_cstr(c, "c '<o>' 2 13 '--ro\"o' ' t run --ro\"o' run '--ro\"o'; go\n");
+    cat_cstr(c, "c ps 4 17 p ' t --root=\"a b\" p' --root = '\"a b\"' p; go\n");
+    cat_cstr(c, "c '<p>' 2 6 p ' t - p' - p; go\nc '<>' 2 7 al ' t run  al' run '' al; go\n");
+    cat_cstr(c, "c \"<'a\\\\'b>\" 2 12 \"'a\\\\'b\" \" t run 'a\\\\'b\" run \"'a\\\\'b\"; go\n");
+    cat_cstr(c, "c '<u@@>' 2 10 u@@ ' t run u@@' run u@@; go\n");
+    cat_cstr(c, "c '<u@@h>' 2 11 u@@h ' t run u@@h' run u@@h; go\n");
+    cat_cstr(c, "c '--help --version --verbose --root' 1 4 al ' t --root=al' --root = al; go\n");
+    return 0;
+}
+
+# the places where `run` offers a flag of its own: called by bash 5.3, 3.2, and behind nice
+fn calls_own(c): i64 {
+    cat_cstr(c, "c --detach 2 10 --de 't run --de' run --de; go\n");
+    cat_cstr(c, "c --detach 5 20 --de 't --root=/x run --de' --root = /x run --de; go\n");
+    cat_cstr(c, "c --detach 3 13 --de 't -- run --de' -- run --de; go\n");
+    cat_cstr(c, "c --detach 3 12 --de 't run x --de' run x --de; go\n");
+    cat_cstr(c, "c --detach 3 20 --de 't --root=/x run --de' --root=/x run --de; go\n");
+    cat_cstr(c, "c --detach 2 11 --de ' t run --de' run --de; as_wrapper; go; as_bash\n");
+    cat_cstr(c, "c --detach 5 21 --de ' t --root=/x run --de' --root = /x run --de; as_wrapper; go; as_bash\n");
+    cat_cstr(c, "c --detach 3 14 --de ' t -- run --de' -- run --de; as_wrapper; go; as_bash\n");
+    cat_cstr(c, "c --detach 3 13 --de ' t run x --de' run x --de; as_wrapper; go; as_bash\n");
+    return 0;
+}
+
+# a tool with no verbs: bash 5.3, then 3.2
+fn calls_no_verbs(c): i64 {
+    cat_cstr(c, "c --color 1 7 --col 't --col' --col; go\n");
+    cat_cstr(c, "c '<--col>' 2 10 --col 't -- --col' -- --col; go\n");
+    cat_cstr(c, "c 'auto always' 2 11 a 't --color a' --color a; go\n");
+    cat_cstr(c, "c '<a>' 3 14 a 't -- --color a' -- --color a; go\n");
+    cat_cstr(c, "c 'auto always never' 2 10 '' 't --color=' --color =; go\n");
+    cat_cstr(c, "c always 3 12 al 't --color=al' --color = al; go\n");
+    cat_cstr(c, "c always 3 12 al 't --color=alw x' --color = alw x; go\n");
+    cat_cstr(c, "c '<al>' 4 15 al 't -- --color=al' -- --color = al; go\n");
+    cat_cstr(c, "c '<al>' 3 13 al 't --output=al' --output = al; go\n");
+    cat_cstr(c, "c '<>' 2 11 '' 't --output=' --output =; go\n");
+    cat_cstr(c, "c '<al>' 5 14 al 't --color=a=al' --color = a = al; go\n");
+    cat_cstr(c, "c --output 2 6 --ou 't --ou=/x' --ou = /x; go\nc '<al>' 2 4 al 't al:x' al : x; go\n");
+    cat_cstr(c, "c '<>' 1 2 '' 't --color' --color; go\n");
+    cat_cstr(c, "c 'auto always' 3 11 a 't --color a>x' --color a '>' x; go\n");
+    cat_cstr(c, "c 'auto always' 4 11 a 't --color=a>x' --color = a '>' x; go\n");
+    cat_cstr(c, "c '--help --version --number --color --output --jobs --header --hdr' 2 4 -- 't --=x' -- = x; go\n");
+    cat_cstr(c, "c '<a>' 4 16 a 't x -- --color a' x -- --color a; go\n");
+    cat_cstr(c, "c '<al>' 3 13 al 't --color==al' --color == al; go\n");
+    cat_cstr(c, "c '<al>' 3 12 al 't --color:al' --color : al; go\n");
+    cat_cstr(c, "c '<al>' 3 13 al 't --color= al' --color = al; go\n");
+    cat_cstr(c, "c '<al>' 3 14 al 't --color = al' --color = al; go\n");
+    cat_cstr(c, "c '<al>' 5 14 al 't --color=x:al' --color = x : al; go\n");
+    cat_cstr(c, "c '<al>' 4 14 al 't --color x=al' --color x = al; go\n");
+    cat_cstr(c, "c '<>' 2 11 '' 't --color >' --color '>'; go\n");
+    cat_cstr(c, "c --color 3 18 --co 't --output -- --co' --output -- --co; go\n");
+    cat_cstr(c, "c --color 4 18 --co 't --output=-- --co' --output = -- --co; go\n");
+    cat_cstr(c, "c --color 4 11 --co 't a:-- --co' a : -- --co; go\n");
+    cat_cstr(c, "c '<al>' 4 21 al 't --output=--color al' --output = --color al; go\n");
+    cat_cstr(c, "c '<--co>' 3 15 --co 't --output=--co' --output = --co; go\n");
+    cat_cstr(c, "c '--help --version --number --color --output --jobs --header --hdr' 3 16 -- 't --output ");
+    cat_cstr(c, "-- --' --output -- --; go\n");
+    cat_cstr(c, "c '--help --version --number --color --output --jobs --header --hdr' 1 3 - 't -' -; go\n");
+    cat_cstr(c, "c '<--co>' 3 18 --co 't --number -- --co' --number -- --co; go\n");
+    cat_cstr(c, "c --color 3 12 --co 't -o -- --co' -o -- --co; go\n");
+    cat_cstr(c, "c '<al>' 1 12 al 't --color\"al' '--color\"al'; go\n");
+    cat_cstr(c, "c always 2 13 al 't --color \"al' --color '\"al'; go\n");
+    cat_cstr(c, "c '--help --version --number --color --output --jobs --header --hdr' 4 16 -- 't --output ");
+    cat_cstr(c, "-- -->x' --output -- -- '>' x; go\n");
+    cat_cstr(c, "c 'auto always never' 1 10 '' 't --color=' --color=; go\n");
+    cat_cstr(c, "c always 1 12 al 't --color=al' --color=al; go\n");
+    cat_cstr(c, "c always 1 12 al 't --color=alw x' --color=alw x; go\n");
+    cat_cstr(c, "c '<al>' 2 15 al 't -- --color=al' -- --color=al; go\n");
+    cat_cstr(c, "c '<al>' 1 13 al 't --output=al' --output=al; go\n");
+    cat_cstr(c, "c '<>' 1 11 '' 't --output=' --output=; go\n");
+    cat_cstr(c, "c '<al>' 1 14 al 't --color=a=al' --color=a=al; go\n");
+    cat_cstr(c, "c --output 1 6 --ou 't --ou=/x' --ou=/x; go\nc '<al>' 1 4 al 't al:x' al:x; go\n");
+    cat_cstr(c, "c 'auto always' 2 11 a 't --color=a>x' --color=a '>' x; go\n");
+    cat_cstr(c, "c '--help --version --number --color --output --jobs --header --hdr' 1 4 -- 't --=x' --=x; go\n");
+    cat_cstr(c, "c '<al>' 1 13 al 't --color==al' --color==al; go\n");
+    cat_cstr(c, "c '<al>' 1 12 al 't --color:al' --color:al; go\n");
+    cat_cstr(c, "c '<al>' 2 13 al 't --color= al' --color= al; go\n");
+    cat_cstr(c, "c '<al>' 1 14 al 't --color=x:al' --color=x:al; go\n");
+    cat_cstr(c, "c '<al>' 2 14 al 't --color x=al' --color x=al; go\n");
+    cat_cstr(c, "c --color 2 18 --co 't --output=-- --co' --output=-- --co; go\n");
+    cat_cstr(c, "c --color 2 11 --co 't a:-- --co' a:-- --co; go\n");
+    cat_cstr(c, "c '<al>' 2 21 al 't --output=--color al' --output=--color al; go\n");
+    cat_cstr(c, "c '<--co>' 1 15 --co 't --output=--co' --output=--co; go\n");
+    return 0;
+}
+
+# and behind nice
+fn calls_no_verbs_behind(c): i64 {
+    cat_cstr(c, "c --color 1 8 --col ' t --col' --col; go\n");
+    cat_cstr(c, "c '<--col>' 2 11 --col ' t -- --col' -- --col; go\n");
+    cat_cstr(c, "c 'auto always' 2 12 a ' t --color a' --color a; go\n");
+    cat_cstr(c, "c '<a>' 3 15 a ' t -- --color a' -- --color a; go\n");
+    cat_cstr(c, "c 'auto always never' 2 11 = ' t --color=' --color =; go\n");
+    cat_cstr(c, "c always 3 13 al ' t --color=al' --color = al; go\n");
+    cat_cstr(c, "c always 3 13 x ' t --color=alw x' --color = alw x; go\n");
+    cat_cstr(c, "c '<al>' 4 16 al ' t -- --color=al' -- --color = al; go\n");
+    cat_cstr(c, "c '<al>' 3 14 al ' t --output=al' --output = al; go\n");
+    cat_cstr(c, "c '<>' 2 12 = ' t --output=' --output =; go\n");
+    cat_cstr(c, "c '<al>' 5 15 al ' t --color=a=al' --color = a = al; go\n");
+    cat_cstr(c, "c --output 2 7 /x ' t --ou=/x' --ou = /x; go\nc '<al>' 2 5 x ' t al:x' al : x; go\n");
+    cat_cstr(c, "c '<>' 1 3 --color ' t --color' --color; go\n");
+    cat_cstr(c, "c 'auto always' 3 12 x ' t --color a>x' --color a '>' x; go\n");
+    cat_cstr(c, "c 'auto always' 4 12 x ' t --color=a>x' --color = a '>' x; go\n");
+    cat_cstr(c, "c '--help --version --number --color --output --jobs --header --hdr' 2 5 x ' t --=x' -- = x; go\n");
+    cat_cstr(c, "c '<a>' 4 17 a ' t x -- --color a' x -- --color a; go\n");
+    cat_cstr(c, "c '<al>' 3 14 al ' t --color==al' --color == al; go\n");
+    cat_cstr(c, "c '<al>' 3 13 al ' t --color:al' --color : al; go\n");
+    cat_cstr(c, "c '<al>' 3 14 al ' t --color= al' --color = al; go\n");
+    cat_cstr(c, "c '<al>' 3 15 al ' t --color = al' --color = al; go\n");
+    cat_cstr(c, "c '<al>' 5 15 al ' t --color=x:al' --color = x : al; go\n");
+    cat_cstr(c, "c '<al>' 4 15 al ' t --color x=al' --color x = al; go\n");
+    cat_cstr(c, "c '<>' 2 12 '>' ' t --color >' --color '>'; go\n");
+    cat_cstr(c, "c --color 3 19 --co ' t --output -- --co' --output -- --co; go\n");
+    cat_cstr(c, "c --color 4 19 --co ' t --output=-- --co' --output = -- --co; go\n");
+    cat_cstr(c, "c --color 4 12 --co ' t a:-- --co' a : -- --co; go\n");
+    cat_cstr(c, "c '<al>' 4 22 al ' t --output=--color al' --output = --color al; go\n");
+    cat_cstr(c, "c '<--co>' 3 16 --co ' t --output=--co' --output = --co; go\n");
+    cat_cstr(c, "c '--help --version --number --color --output --jobs --header --hdr' 3 17 -- ' t --output ");
+    cat_cstr(c, "-- --' --output -- --; go\n");
+    cat_cstr(c, "c '--help --version --number --color --output --jobs --header --hdr' 1 4 - ' t -' -; go\n");
+    cat_cstr(c, "c '<--co>' 3 19 --co ' t --number -- --co' --number -- --co; go\n");
+    cat_cstr(c, "c --color 3 13 --co ' t -o -- --co' -o -- --co; go\n");
+    cat_cstr(c, "c '<al>' 1 13 '--color\"al' ' t --color\"al' '--color\"al'; go\n");
+    cat_cstr(c, "c always 2 14 '\"al' ' t --color \"al' --color '\"al'; go\n");
+    cat_cstr(c, "c '--help --version --number --color --output --jobs --header --hdr' 4 17 x ' t --output ");
+    cat_cstr(c, "-- -->x' --output -- -- '>' x; go\n");
+    return 0;
+}
+
+# Run `cases` on the script in `b`. 1 when exactly `n` calls were made and none differs;
+# otherwise what differs is printed.
+fn calls_pass(b, cases, n): i64 {
+    var d = alloc(2048);
+    var o = alloc(8192);
+    var want = alloc(64);
+    store8(d, 0);
+    call_driver(d);
+    if (run_bash(b, cat2(cat2(d, cases), "echo \"$N calls\"\n"), o, 8192) < 0) {
+        println("  (skipped the bash run: no /bin/bash)");
+        return 1;
+    }
+    fmt_int_buf(n, want);
+    if (cstreq(o, cat2(want, " calls\n")) == 1) { return 1; }
+    println(o);
+    return 0;
+}
+
+# The driver's text, for a run that is not only calls.
+fn call_text(): i64 {
+    var d = alloc(2048);
+    store8(d, 0);
+    call_driver(d);
+    return d;
+}
+
+# 1.5.3 what a verb script offers at each cursor position, asked of the shell itself
+fn g130_1_5_3_verb_walk(): i64 {
+    var h = 0;
+    var b = alloc(16384);
+    var o = alloc(8192);
+    var want = alloc(4096);
+    var d = alloc(4096);
+    test_group("1.5.3 bash, run: the verb script, called as real shells called it");
+    var split = alloc(16384);
+    var unsplit = alloc(16384);
+    var behind = alloc(16384);
+    var cases = alloc(16384);
+    store8(split, 0);
+    store8(unsplit, 0);
+    store8(behind, 0);
+    calls_split(split);
+    calls_unsplit(unsplit);
+    calls_behind(behind);
+    var own = 0;
+    while (own < 2) {
+        capture_completions(wk_handle(own), "bash", b, 16384);
+        assert(calls_pass(b, split, 121) == 1, "bash 4 and later");
+        assert(calls_pass(b, unsplit, 51) == 1, "bash 3.2");
+        assert(calls_pass(b, cat2("behind\n", behind), 121) == 1, "behind nice, sudo or xargs");
+        # A wrapper that only passes the call on must change nothing.
+        assert(calls_pass(b, cat2("as_wrapper\n", split), 121) == 1, "behind a function of the user's");
+        assert(calls_pass(b, cat2("as_wrapper\n", unsplit), 51) == 1, "and in bash 3.2");
+        own = own + 1;
+    }
+    store8(cases, 0);
+    calls_own(cases);
+    assert(calls_pass(b, cases, 9) == 1, "a verb's own flags, before a -- and not after");
+    capture_completions(wk_handle(0), "bash", b, 16384);
+    assert(calls_pass(b, "c '' 2 10 --de 't run --de' run --de; go\n", 1) == 1, "and only where the tool has them");
+
+    test_group("1.5.3 bash, run: callers and settings the recorded calls do not have");
+    capture_completions(wk_handle(1), "bash", b, 16384);
+    store8(cases, 0);
+    # An alias's wrapper puts its own words in front, and COMP_LINE stays the alias's.
+    cat_cstr(cases, "as_wrapper; c '<al>' 3 4 al 'v al:x' run al : x; go\n");
+    cat_cstr(cases, "c ps 5 13 p 'v --root=/x p' -v --root = /x p; go\n");
+    cat_cstr(cases, "c '<p>' 4 10 p 'v -v run p' -v -v run p; go\n");
+    cat_cstr(cases, "c ps 9 19 p 'v --verbose=1:2@3 p' -v --verbose = 1 : 2 @ 3 p; go\n");
+    cat_cstr(cases, "c '<>' 3 9 '' 'v --root=' run --root =; go; c '' 1 4 zz 'v qq' zz; go\n");
+    # An alias named for its verb, or for the tool and the verb; one that ends in a value flag;
+    # and words that end in `@`, where only the characters tell what belongs together.
+    cat_cstr(cases, "c '<al>' 2 6 al 'run al' run al; go\nc '<al>' 2 6 al 'tps al' ps al; go\n");
+    cat_cstr(cases, "c '<al>' 3 7 al 'runv al' run -v al; go\nc '<al>' 2 5 al 'tr al' --root al; go\n");
+    cat_cstr(cases, "c ps 3 7 p 'tr al p' --root al p; go\n");
+    cat_cstr(cases, "c --detach 5 16 --de 'v -r u@ run --de' -v -r u@ run --de; go\n");
+    cat_cstr(cases, "c '<al>' 4 12 al 't -vx run al' -v -vx run al; go\n");
+    # A driver with the words alone, one with no COMP_POINT, one that drops the last blank.
+    cat_cstr(cases, "c '<>' 2 5 '' 't run' run ''; go\n");
+    cat_cstr(cases, "c 'run rm remove' 1 0 r '' r; unset COMP_LINE COMP_POINT; go\n");
+    cat_cstr(cases, "c '<p>' 3 0 p '' --root = p; unset COMP_LINE; go\n");
+    cat_cstr(cases, "c ps 6 0 p '' -r h : 5 -v p; unset COMP_LINE; go\n");
+    cat_cstr(cases, "c '<>' 2 0 '' '' --root =; unset COMP_LINE; go\n");
+    cat_cstr(cases, "c run 1 0 ru '' ru x; unset COMP_LINE COMP_POINT; go\n");
+    cat_cstr(cases, "c ps 5 0 p '' -r u @ h p; unset COMP_LINE; go\n");
+    cat_cstr(cases, "c 'run rm remove' 1 0 r 't r' r; unset COMP_POINT; go; ( BASH_VERSION=3.2.57; go )\n");
+    cat_cstr(cases, "c '<zzzz>' 1 1 zzzz v zzzz; go; as_bash\n");
+    # Called with no $2 at all, with too few words before the cursor for a step back.
+    cat_cstr(cases, "c 'run rm remove' 1 3 '' 't r' r; _t_complete; check; _t_complete t; check\n");
+    cat_cstr(cases, "as_wrapper; c '<>' 1 2 x ' t=x' = x; go; as_bash\n");
+    # A tab between words, and a tool called by a path with a blank in it.
+    cat_cstr(cases, "c ps 3 11 p $'t --root=\tp' --root = p; go\n");
+    cat_cstr(cases, "c '<p>' 4 15 p $'t\t--root=\trun p' --root = run p; go\n");
+    cat_cstr(cases, "c '<--ro>' 3 13 --ro $'t run\t-- --ro' run -- --ro; go\n");
+    cat_cstr(cases, "c '<--ro>' 3 13 --ro $'t run --\t--ro' run -- --ro; go\n");
+    cat_cstr(cases, "as_wrapper; c '<>' 2 6 al $'t run\tal' run al; go; as_bash\n");
+    cat_cstr(cases, "c '<p>' 4 20 p 'a\\ b/t --root= run p' --root = run p; COMP_WORDS[0]='a\\ b/t'; go\n");
+    # The cursor in front of a word that is a pattern too.
+    cat_cstr(cases, "as_wrapper; c '<>' 3 10 x ' t --root=a[b]' --root = 'a[b]'; go; as_bash\n");
+    # The user's IFS, and a shell that ends on an error or an unset variable.
+    cat_cstr(cases, "( IFS=,; c 'run,rm,remove' 1 3 r 't r' r; go )\n");
+    cat_cstr(cases, "( set -eu; c '' 1 6 --zz 't --zz' --zz; go; c '' 1 4 zz 't zz' zz; go\n");
+    cat_cstr(cases, "  c '<x>' 2 7 x 't run x' run x; go; as_wrapper; c '' 1 4 zz 't zz' zz; go\n");
+    cat_cstr(cases, "  unset COMP_LINE COMP_WORDBREAKS; c 'run rm remove' 1 0 r '' r; unset COMP_LINE; go\n");
+    cat_cstr(cases, "  c '<:>' 2 7 : 't run :' run :; go; c '<u@h>' 2 9 x 't run u@h' run u@h; go; echo alive )\n");
+    # `:` and `=` stand for an empty value only where they split words.
+    cat_cstr(cases, "as_wrapper; c '<:>' 2 7 : 't run :' run :; ( COMP_WORDBREAKS=' '; go ); as_bash\n");
+    # Nothing of the script's stays behind in the user's shell.
+    cat_cstr(cases, "V='cur i w prev line before rest cword fresh dd glued seen_verb skip verb verbs flags'\n");
+    cat_cstr(cases, "for v in $V valueflags; do eval $v=U; done; c '<al>' 2 8 al 't run al' run al; go\n");
+    cat_cstr(cases, "for v in $V valueflags; do if [[ \"${!v}\" != U ]]; then echo \"$v is changed\"; fi; done\n");
+    # COMP_POINT counts letters, and bytes before bash 4.3.
+    cat_cstr(cases, "( LC_ALL=C.UTF-8; v=$'\\xC3\\xA9'; if [[ ${#v} -eq 1 ]]; then as_wrapper\n");
+    cat_cstr(cases, "  c '<al>' 3 11 al$v \" t run $v al$v\" run $v al$v; go\n");
+    cat_cstr(cases, "  for BASH_VERSION in 4.3.48 4.4.23 5.0.18; do go; done\n");
+    cat_cstr(cases, "  COMP_POINT=12; for BASH_VERSION in 3.2.57 4.0.44 4.2.53; do go; done; fi )\n");
+    # 3.2 has no compopt to quote a name; a word whose quote is still open needs none.
+    cat_cstr(cases, "( BASH_VERSION=3.2.57; compgen() { echo 'my own file'; }; O='my\\ own\\ file'\n");
+    cat_cstr(cases, "  c \"$O\" 2 8 my 't run my' run my; go; c \"$O\" 2 6 '' 't run ' run ''; go\n");
+    cat_cstr(cases, "  c \"$O\" 2 10 '\"my\"' 't run \"my\"' run '\"my\"'; go\n");
+    cat_cstr(cases, "  c 'my own file' 2 9 my 't run \"my' run '\"my'; go\n");
+    cat_cstr(cases, "  c 'my own file' 2 9 my \"t run 'my\" run \"'my\"; go )\n");
+    if (run_bash(b, cat2(cat2(call_text(), cases), "echo END\n"), o, 8192) >= 0) {
+        if (cstreq(o, "alive\nEND\n") != 1) { println(o); }
+        assert(cstreq(o, "alive\nEND\n") == 1, "nothing differs, and the shell lives");
+    }
+
+    test_group("1.5.3 bash, run: flags after the verb of a cmdit_stop_at_positional tool");
+    h = wk_handle(1);
+    cmdit_stop_at_positional(h, 1);
+    capture_completions(h, "bash", b, 16384);
+    store8(cases, 0);
+    cat_cstr(cases, "c '' 2 9 --ro 't ps --ro' ps --ro; go\nc --help 2 9 --he 't ps --he' ps --he; go\n");
+    cat_cstr(cases, "c '' 2 10 --ro 't run --ro' run --ro; go\nc --detach 2 10 --de 't run --de' run --de; go\n");
+    cat_cstr(cases, "c --root 1 6 --ro 't --ro' --ro; go\nc --help 3 12 --he 't -- ps --he' -- ps --he; go\n");
+    cat_cstr(cases, "c '' 3 12 --ro 't -- ps --ro' -- ps --ro; go\n");
+    assert(calls_pass(b, cases, 7) == 1, "the globals stop applying there");
+    h = wk_handle(0);
+    cmdit_stop_at_positional(h, 1);
+    capture_completions(h, "bash", b, 16384);
+    store8(cases, 0);
+    cat_cstr(cases, "c '' 2 10 --ro 't run --ro' run --ro; go\nc '--help --version' 2 7 - 't run -' run -; go\n");
+    assert(calls_pass(b, cases, 2) == 1, "with no verb that has flags of its own too");
+
+    test_group("1.5.3 cmdit_stop_at_positional in a tool with no verbs: its flags end at the first word");
+    h = vl_handle();
+    cmdit_stop_at_positional(h, 1);
+    capture_completions(h, "bash", b, 16384);
+    store8(cases, 0);
+    cat_cstr(cases, "c --color 1 7 --col 't --col' --col; go\nc 'auto always' 2 11 a 't --color a' --color a; go\n");
+    cat_cstr(cases, "c --color 3 18 --col 't --output x --col' --output x --col; go\n");
+    cat_cstr(cases, "c --color 2 16 --col 't --number --col' --number --col; go\n");
+    cat_cstr(cases, "c --color 4 18 --col 't --output=x --col' --output = x --col; go\n");
+    cat_cstr(cases, "c '<--col>' 2 10 --col 't ls --col' ls --col; go\n");
+    cat_cstr(cases, "c '<--col>' 4 22 --col 't --number ls al --col' --number ls al --col; go\n");
+    cat_cstr(cases, "c '<a>' 3 14 a 't ls --color a' ls --color a; go\n");
+    cat_cstr(cases, "c '<a>' 4 14 a 't ls --color=a' ls --color = a; go\n");
+    cat_cstr(cases, "c '<--col>' 2 10 --col 't -- --col' -- --col; go\n");
+    cat_cstr(cases, "c --color 3 19 --col 't --output -- --col' --output -- --col; go\n");
+    cat_cstr(cases, "c '<al>' 2 7 al 't ls al' ls al; go\nc '<--col>' 2 9 --col 't - --col' - --col; go\n");
+    assert(calls_pass(b, cases, 13) == 1, "bash: a flag of the command it runs is not its own");
+    capture_completions(h, "zsh", b, 16384);
+    assert(contains(b, "    _arguments -S -A '-?*' \\
+") == 1, "zsh: _arguments stops at the first word");
+    capture_completions(h, "fish", b, 16384);
+    assert(contains(b, "complete -c t -n __fish_use_subcommand_t -s n -l number") == 1, "fish: the walk decides");
+    assert(contains(b, "        end
+    end
+    return 0
+end
+") == 1, "and is true on a flag's value, for its choices");
+    h = cmdit_new("t");
+    cmdit_stop_at_positional(h, 1);
+    cmdit_bool(h, 110, "number", "");
+    capture_completions(h, "fish", b, 16384);
+    assert(contains(b, "complete -c t -n __fish_use_subcommand -s n -l number") == 1,
+      "fish's own test where no flag has a value");
+    assert(contains(b, "function ") == 0, "and no test of the tool's own beside it");
+    capture_completions(vl_handle(), "zsh", b, 16384);
+    assert(contains(b, "    _arguments -S \\
+") == 1, "zsh: without the setting, as before");
+    capture_completions(vl_handle(), "fish", b, 16384);
+    assert(contains(b, "__fish_use_subcommand") == 0, "fish: without it, no test");
+
+    test_group("1.5.3 bash, run: the verb-less script, called as real shells called it");
+    capture_completions(vl_handle(), "bash", b, 16384);
+    store8(cases, 0);
+    calls_no_verbs(cases);
+    assert(calls_pass(b, cases, 57) == 1, "flags and choices only before a --");
+    store8(cases, 0);
+    calls_no_verbs_behind(cases);
+    assert(calls_pass(b, cat2("behind\n", cases), 37) == 1, "behind nice, sudo or xargs");
+    store8(cases, 0);
+    cat_cstr(cases, "c always 3 0 al '' --color = al; unset COMP_LINE; go\n");
+    cat_cstr(cases, "as_wrapper; c always 2 5 al 'cc al' --color al; go; as_bash\n");
+    cat_cstr(cases, "as_wrapper; c '<alp>' 2 4 alp 'cc x y' run alp; go; as_bash\n");
+    cat_cstr(cases, "c '<al>' 4 21 al $'t\t--output=--color al' --output = --color al; go\n");
+    cat_cstr(cases, "c always 2 13 al $'t --color \tal' --color al; go\n");
+    cat_cstr(cases, "c '<--co>' 2 9 --co $'t\t-- --co' -- --co; go; c '<--co>' 2 9 --co $'t --\t--co' -- --co; go\n");
+    cat_cstr(cases, "flags=U valueflags=U prev=U n=U q=U; c '<al>' 1 4 al 't al' al; go\n");
+    cat_cstr(cases, "if [[ $flags$valueflags$prev$n$q != UUUUU ]]; then echo changed; fi\n");
+    cat_cstr(cases, "( IFS=,; c 'auto,always,never' 2 10 '' 't --color ' --color ''; go )\n");
+    cat_cstr(cases, "( set -eu; c '' 1 6 --zz 't --zz' --zz; go; c '' 2 12 zz 't --color zz' --color zz; go\n");
+    cat_cstr(cases, "  echo alive )\n");
+    if (run_bash(b, cat2(cat2(call_text(), cases), "echo END\n"), o, 8192) >= 0) {
+        if (cstreq(o, "alive\nEND\n") != 1) { println(o); }
+        assert(cstreq(o, "alive\nEND\n") == 1, "nothing differs, and the shell lives");
+    }
+
+    test_group("1.5.3 zsh's bashcompinit, run: the bash script, called as it calls one");
+    # It passes `--` for an empty word, does not split at `=`, and runs the function under
+    # sh emulation, where compgen is its own.
+    capture_completions(wk_handle(1), "bash", b, 16384);
+    store8(d, 0);
+    cat_cstr(d, "complete() { : }\ncompopt() { : }\ncompgen() {\n    [[ $1 == -f ]] && { print files; return 0 }\n");
+    cat_cstr(d, "    local w; for w in ${=2}; do [[ $w == \"$4\"* ]] && print -r -- $w; done\n    return 0\n}\n");
+    cat_cstr(d, "z() {\n    emulate -L sh; setopt kshglob noshglob braceexpand nounset\n    local a=$1; shift\n");
+    cat_cstr(d, "    local COMP_LINE=\"$*\" COMP_POINT COMP_CWORD=$(($# - 1)); local -a COMP_WORDS COMPREPLY\n");
+    cat_cstr(d, "    COMP_POINT=${#COMP_LINE}; COMP_WORDS=(\"$@\"); setopt ksharrays\n");
+    cat_cstr(d, "    _t_complete t \"$a\"; print -r -- \"${COMPREPLY[*]}\"\n}\n");
+    store8(cases, 0);
+    cat_cstr(cases, "z -- t ''\nz ru t ru\nz p t --root=/x p\nz -- t --root /x ''\nz -- t --root ''\n");
+    cat_cstr(cases, "z al t run al\nz --de t run --de\nprint END\n");
+    if (run_shell("/bin/zsh", "-f", "exec 2>&1\n", cat2(cat2(d, b), cases), o, 8192) >= 0) {
+        store8(want, 0);
+        cat_cstr(want, "run ps rm remove\nrun\nps\nrun ps rm remove\nfiles\nfiles\n--detach\nEND\n");
+        assert(cstreq(o, want) == 1, "verbs, flags and files where bash has them");
+    } else { println("  (skipped the zsh run: no /bin/zsh)"); }
+
+    test_group("1.5.3 zsh, run: the verb script at each cursor position");
+    capture_completions(wk_handle(1), "zsh", b, 16384);
+    var vtable = cat2("        'run:write to C:\\\\temp\\\\'\n",
+      "        'ps:it'\\''s a: list'\n        'rm:'\n");
+    assert(contains(b, vtable) == 1, "the verb table, a backslash doubled for _describe");
+    assert(contains(b, "    if (( ! seen && ! skip )); then\n        _describe -t commands 'command' verbs\n") == 1,
+      "verbs only where the verb goes");
+    assert(contains(b, "if (( ${valueflags[(Ie)$w]} )); then skip=1; continue; fi\n") == 1,
+      "a word is looked up as text, not as a pattern");
+    store8(d, 0);
+    cat_cstr(d, "_describe() { R=verbs }\n_files() { R=files }\ncompadd() { shift; R=\"$*\" }\n");
+    cat_cstr(d, "t() {\n    PREFIX=$1; shift; words=(t \"$@\"); CURRENT=$#words; R=none\n");
+    cat_cstr(d, "    _cmdit_t\n    print -r -- $R\n}\n");
+    store8(cases, 0);
+    cat_cstr(cases, "t p --root /x p\nt p --root=/x p\nt '' --root ''\nt '' ''\nt --de --root /x run --de\n");
+    cat_cstr(cases, "t --de -- run --de\nt --de run -- --de\nt -x ps -x\nt al run al\n");
+    cat_cstr(cases, "t '' '*' x ''\nt p - p\nt '' -v ''\nprint -r -- END\n");
+    if (run_shell("/bin/zsh", "-f", b, cat2(d, cases), o, 8192) < 0) {
+        println("  (skipped the zsh run: no /bin/zsh)");
+    } else {
+        store8(want, 0);
+        cat_cstr(want, "verbs\nverbs\nfiles\nverbs\n--help --version --detach\n");
+        cat_cstr(want, "--help --version --detach\nfiles\nfiles\nfiles\nfiles\nfiles\nverbs\nEND\n");
+        assert(cstreq(o, want) == 1, "with a verb's own flags");
+        capture_completions(wk_handle(0), "zsh", b, 16384);
+        run_shell("/bin/zsh", "-f", b, cat2(d, cases), o, 8192);
+        store8(want, 0);
+        cat_cstr(want, "verbs\nverbs\nfiles\nverbs\nfiles\nfiles\nfiles\nfiles\nfiles\nfiles\nfiles\nverbs\nEND\n");
+        assert(cstreq(o, want) == 1, "and without");
+        # The last line of the script: registers when sourced, completes when autoloaded,
+        # and says nothing where there is no completion system.
+        var tail = "compdef() { print -r -- \"compdef $*\" }\n";
+        run_shell("/bin/zsh", "-f", tail, cat2(b, "print -r -- END\n"), o, 8192);
+        assert(cstreq(o, "compdef _cmdit_t t\nEND\n") == 1, "sourced: it registers");
+        run_shell("/bin/zsh", "-f", cat2(tail, "setopt ksh_arrays no_unset\n"), cat2(b, "print -r -- END\n"), o, 8192);
+        assert(cstreq(o, "compdef _cmdit_t t\nEND\n") == 1, "whatever the user's options are");
+        run_shell("/bin/zsh", "-f", cat2(d, "typeset -A compstate; words=(t ''); CURRENT=2\n"),
+          cat2(b, "print -r -- $R END\n"), o, 8192);
+        assert(cstreq(o, "verbs END\n") == 1, "autoloaded: it completes at once");
+        run_shell("/bin/zsh", "-f", "exec 2>&1\n", cat2(b, "print -r -- $+functions[_t] END\n"), o, 8192);
+        assert(cstreq(o, "0 END\n") == 1, "without compdef: silent, and no function of the bare name");
+        # The function has one name in the three places that spell it, whatever the tool's.
+        var dh = cmdit_new("my-t.x");
+        cmdit_verb(dh, "run", "go");
+        capture_completions(dh, "zsh", b, 16384);
+        run_shell("/bin/zsh", "-f", tail, cat2(b, "print -r -- $+functions[_cmdit_my-t.x] END\n"), o, 8192);
+        assert(cstreq(o, "compdef _cmdit_my-t.x my-t.x\n1 END\n") == 1, "a name with a dash and a dot, sourced");
+        run_shell("/bin/zsh", "-f", cat2(d, "typeset -A compstate; words=(t ''); CURRENT=2\n"),
+          cat2(b, "print -r -- $R END\n"), o, 8192);
+        assert(cstreq(o, "verbs END\n") == 1, "and autoloaded");
+    }
+    return 0;
+}
+
+# 1.5.3 fish: a global value flag brings its own test for the verb position
+fn g131_1_5_3_fish_verb_slot(): i64 {
+    test_group("1.5.3 fish: a global value flag brings its own test for the verb position");
+    var b = alloc(16384);
+    var w = alloc(4096);
+    capture_completions(wk_handle(0), "fish", b, 16384);
+    store8(w, 0);
+    cat_cstr(w, "# fish completion for t\nfunction __fish_use_subcommand_t\n    set -l skip 0\n");
+    cat_cstr(w, "    set -l words (commandline -poc)\n    set -e words[1]\n    for w in $words\n");
+    cat_cstr(w, "        if test $skip = 1\n            set skip 0\n        else if contains -- $w --root -r\n");
+    cat_cstr(w, "            set skip 1\n        else if not string match -qr -- '^-.' $w\n            return 1\n");
+    cat_cstr(w, "        end\n    end\n    test $skip = 0\nend\ncomplete -c t -f\n");
+    cat_cstr(w, "complete -c t -n 'not __fish_use_subcommand_t' -F\n");
+    cat_cstr(w, "complete -c t -n __fish_use_subcommand_t -a 'run' -d 'write to C:\\\\temp\\\\'\n");
+    cat_cstr(w, "complete -c t -n __fish_use_subcommand_t -a 'ps' -d 'it'\\''s a: list'\n");
+    cat_cstr(w, "complete -c t -n __fish_use_subcommand_t -a 'rm' -d ''\n");
+    assert(cstreq(b, w) == 1, "the script, whole");
+    # Only a value flag the script can name needs it; without one fish's own test is right.
+    var h = cmdit_new("t");
+    cmdit_bool(h, 118, "verbose", "");
+    cmdit_str(h, 0, "ro ot", 0, "");
+    cmdit_verb(h, "run", "go");
+    capture_completions(h, "fish", b, 16384);
+    store8(w, 0);
+    cat_cstr(w, "# fish completion for t\ncomplete -c t -f\ncomplete -c t -n 'not __fish_use_subcommand' -F\n");
+    cat_cstr(w, "complete -c t -n __fish_use_subcommand -a 'run' -d 'go'\n");
+    assert(cstreq(b, w) == 1, "none: the 1.5.0 script");
+    h = cmdit_new("my-t.x");
+    cmdit_int(h, 110, 0, 0, "");
+    cmdit_verb(h, "run", "go");
+    capture_completions(h, "fish", b, 16384);
+    assert(contains(b, "function __fish_use_subcommand_my-t.x\n") == 1,
+      "the test has the command's own name: my_t-x's would have replaced it");
+    assert(contains(b, "contains -- $w -n\n") == 1, "a short letter alone is enough");
+    assert(contains(b, "complete -c my-t.x -n __fish_use_subcommand_my-t.x -a 'run'") == 1, "and is what is asked");
+    return 0;
+}
+
+# --- 1.5.3 test gaps -----------------------------------------------------------------
+# The 1.5.3 audit changed one line at a time and found 127 changes the suite did not
+# notice. The groups from here on are the assertions that do.
+
+# 1.5.3 the numbers the 1.0 freeze promises
+fn g132_1_5_3_frozen_values(): i64 {
+    test_group("1.5.3 the numbers the 1.0 freeze promises");
+    assert(CMDIT_OK == 0 && CMDIT_HELP == 2 && CMDIT_VERSION == 3 && CMDIT_RESULT_ERR == 0 - 1, "results");
+    assert(CMDIT_EXIT_OK == 0 && CMDIT_EXIT_RUN == 1 && CMDIT_EXIT_USAGE == 2, "exit codes");
+    assert(CMDIT_BOOL == 0 && CMDIT_INT == 1 && CMDIT_STR == 2, "flag types");
+    assert(CMDIT_ERR_NONE == 0 && CMDIT_ERR_UNKNOWN == 1 && CMDIT_ERR_MISSING_VALUE == 2, "errors 0 to 2");
+    assert(CMDIT_ERR_BAD_INT == 3 && CMDIT_ERR_BUNDLED == 4 && CMDIT_ERR_REQUIRED_MISSING == 5, "errors 3 to 5");
+    assert(CMDIT_ERR_BAD_ENUM == 6 && CMDIT_ERR_OUT_OF_RANGE == 7 && CMDIT_ERR_UNKNOWN_VERB == 8, "errors 6 to 8");
+    assert(CMDIT_ERR_MISSING_POSITIONAL == 9 && CMDIT_ERR_TOO_MANY_POSITIONAL == 10, "errors 9 and 10");
+    assert(CMDIT_ERR_UNEXPECTED_VALUE == 11 && CMDIT_ERR_NOMEM == 12, "errors 11 and 12");
+    assert(CMDIT_ERR_ARGV == 13 && CMDIT_ERR_REPEATED == 14, "errors 13 and 14");
+    assert(CMDIT_CTX_SIZE == _CMDIT_CTX_SZ, "the informational context size is the real one");
+    return 0;
+}
+
+# 1 when `tok` parses to `want` (`ok` = 1), or is refused as a bad int with the default 42
+# kept and the token's value quoted (`ok` = 0).
+fn iv_check(tok, ok, want): i64 {
+    var h = cmdit_new("t");
+    var c = cmdit_int(h, 99, "count", 42, "");
+    var av = tav(tok, 0, 0, 0, 0);
+    var r = cmdit_parse_argv(h, tav_n, av);
+    if (ok == 1) {
+        if (r == CMDIT_OK && cmdit_get_int(h, c) == want) { return 1; }
+        return 0;
+    }
+    if (r != CMDIT_RESULT_ERR || cmdit_error(h) != CMDIT_ERR_BAD_INT) { return 0; }
+    if (cmdit_get_int(h, c) != 42 || cmdit_seen(h, c) != 0) { return 0; }
+    return cstreq(cmdit_err_value(h), tok + 8);                   # past "--count="
+}
+
+# 1.5.3 values: what an int, an enum and a token accept at their edges
+fn g133_1_5_3_value_edges(): i64 {
+    test_group("1.5.3 what an int accepts, and what it refuses with the default kept");
+    assert(iv_check("--count=0", 1, 0) == 1 && iv_check("--count=9", 1, 9) == 1, "0 and 9");
+    assert(iv_check("--count=007", 1, 7) == 1 && iv_check("--count=-0", 1, 0) == 1, "leading zeros, and -0");
+    assert(iv_check("--count=9223372036854775807", 1, 9223372036854775807) == 1, "2^63 - 1");
+    assert(iv_check("--count=-9223372036854775807", 1, 0 - 9223372036854775807) == 1, "-(2^63 - 1)");
+    assert(iv_check("--count=9223372036854775808", 0, 0) == 1, "2^63");
+    assert(iv_check("--count=-9223372036854775809", 0, 0) == 1, "-(2^63 + 1)");
+    assert(iv_check("--count=92233720368547758070", 0, 0) == 1, "ten times the largest");
+    assert(iv_check("--count=", 0, 0) == 1 && iv_check("--count=-", 0, 0) == 1, "nothing, and a lone minus");
+    assert(iv_check("--count=1.5", 0, 0) == 1 && iv_check("--count=+5", 0, 0) == 1, "1.5 and +5");
+    assert(iv_check("--count=1/", 0, 0) == 1 && iv_check("--count=1:", 0, 0) == 1, "the bytes either side of 0-9");
+    assert(iv_check("--count=--5", 0, 0) == 1 && iv_check("--count= 5", 0, 0) == 1, "two minuses, and a space");
+
+    test_group("1.5.3 an enum at its edges");
+    var h = cmdit_new("t");
+    var e = cmdit_enum(h, 0, "when", 0, "auto|zstd|`x|{x", "");
+    assert(cmdit_get_enum(h, e) == 0 - 1, "unset with no default is -1");
+    cmdit_enum_nocase(h, e);
+    var av = tav("--when=AUTO", 0, 0, 0, 0);
+    assert(cmdit_parse_argv(h, tav_n, av) == CMDIT_OK && cmdit_get_enum(h, e) == 0, "A folds");
+    av = tav("--when=ZSTD", 0, 0, 0, 0);
+    assert(cmdit_parse_argv(h, tav_n, av) == CMDIT_OK && cmdit_get_enum(h, e) == 1, "and Z");
+    av = tav("--when=@x", 0, 0, 0, 0);
+    assert(cmdit_parse_argv(h, tav_n, av) == CMDIT_RESULT_ERR, "@, 32 below `, does not");
+    av = tav("--when=[x", 0, 0, 0, 0);
+    assert(cmdit_parse_argv(h, tav_n, av) == CMDIT_RESULT_ERR, "nor [, 32 below {");
+    h = cmdit_new("t");
+    e = cmdit_enum(h, 0, "lvl", 0, "Low|HIGH", "");
+    cmdit_enum_nocase(h, e);
+    av = tav("--lvl=high", 0, 0, 0, 0);
+    assert(cmdit_parse_argv(h, tav_n, av) == CMDIT_OK && cmdit_get_enum(h, e) == 1, "an upper-case choice folds too");
+    return 0;
+}
+
+# 1.5.3 tokens: where a value splits, what is skipped, what outranks what
+fn g134_1_5_3_token_edges(): i64 {
+    test_group("1.5.3 tokens: where a value splits, what is skipped, what outranks what");
+    var h = cmdit_new("t");
+    var s = cmdit_str(h, 0, "define", 0, "");
+    var av = tav("--define=k=v", 0, 0, 0, 0);
+    assert(cmdit_parse_argv(h, tav_n, av) == CMDIT_OK, "--define=k=v parses");
+    assert(cstreq(cmdit_get_str(h, s), "k=v") == 1, "and splits at the first =");
+    h = cmdit_new("t");
+    av = tav("--version", "--help", 0, 0, 0);
+    assert(cmdit_parse_argv(h, tav_n, av) == CMDIT_HELP, "--version --help is help");
+    h = cmdit_new("t");
+    s = cmdit_str(h, 0, "root", 0, "");
+    cmdit_reject_flag_value(h, s);
+    av = tav("--root", "-5", 0, 0, 0);
+    assert(cmdit_parse_argv(h, tav_n, av) == CMDIT_RESULT_ERR, "-5 is a number only for an int flag");
+    # The modifiers return the index they were given, here not 0.
+    h = cmdit_new("t");
+    var n = cmdit_int(h, 0, "n", 0, "");
+    assert(n == 2, "the third flag is index 2");
+    assert(cmdit_required(h, n) == n && cmdit_range(h, n, 1, 2) == n && cmdit_env(h, n, "X") == n,
+      "required, range and env return it");
+    assert(cmdit_once(h, n) == n && cmdit_reject_flag_value(h, n) == n && cmdit_enum_nocase(h, n) == n,
+      "so do once, reject_flag_value and enum_nocase");
+    assert(cmdit_range(h, 99, 1, 2) == 0 - 1 && cmdit_once(h, 99) == 0 - 1, "a bad index is -1");
+    cmdit_long_alias(h, n, "first");
+    cmdit_long_alias(h, n, "second");
+    assert(cstreq(cmdit_flag_long_alias_at(h, n), "second") == 1, "a later second name replaces the first");
+    # A NULL slot inside argc: a caller's array with a hole in it.
+    h = cmdit_new("t");
+    s = cmdit_str(h, 110, "name", 0, "");
+    var rp = cmdit_repeat(h, 72, "header", "");
+    av = tav("a", "b", 0, 0, 0);
+    store64(av + 8, 0);
+    assert(cmdit_parse_argv(h, 3, av) == CMDIT_OK && cmdit_positional_count(h) == 1, "a NULL token is skipped");
+    store64(av + 8, "-n");
+    store64(av + 16, 0);
+    assert(cmdit_parse_argv(h, 3, av) == CMDIT_RESULT_ERR && cmdit_error(h) == CMDIT_ERR_MISSING_VALUE,
+      "a NULL value is a missing one");
+    store64(av + 8, "-H");
+    assert(cmdit_parse_argv(h, 3, av) == CMDIT_RESULT_ERR && cmdit_repeat_count(h, rp) == 0, "for a repeat flag too");
+    cmdit_reject_flag_value(h, s);
+    store64(av + 8, "-n");
+    assert(cmdit_parse_argv(h, 3, av) == CMDIT_RESULT_ERR, "and one that refuses flags");
+    h = cmdit_new(0);
+    assert(cmdit_parse_argv(h, 0, 0) == CMDIT_OK, "argc 0 reads no argv[0]");
+    # An index below 0 must not read the word before the list.
+    h = cmdit_new("t");
+    rp = cmdit_repeat(h, 72, "header", "");
+    av = tav("a", "-H", "v", 0, 0);
+    cmdit_parse_argv(h, tav_n, av);
+    var g = alloc(32);
+    store64(g, 777); store64(g + 8, "a"); store64(g + 16, 0);
+    store64(h + _CMDIT_H_POS, g + 8);
+    store64(_cmdit_entry(h, rp) + _CMDIT_E_REPEAT, g + 8);
+    assert(cmdit_positional(h, 0 - 1) == 0 && cmdit_repeat_get(h, rp, 0 - 1) == 0, "positional and repeat at -1");
+    return 0;
+}
+
+# 1.5.3 the dispatcher's rules, each by its effect
+fn g135_1_5_3_dispatch_rules(): i64 {
+    test_group("1.5.3 the dispatcher's rules, each by its effect");
+    var b = alloc(4096);
+    var h = cmdit_new(0);
+    cmdit_verb(h, "add", "");
+    var av = tav("add", 0, 0, 0, 0);
+    cmdit_dispatch_argv(h, tav_n, av);
+    capture_help(h, b, 4096);
+    assert(contains(b, "Usage: t [options]") == 1, "cmdit_new(0) takes its name from argv[0]");
+    h = cmdit_new("t");
+    cmdit_verb(h, "add", "");
+    av = tav("--version", 0, 0, 0, 0);
+    assert(cmdit_dispatch_argv(h, tav_n, av) == CMDIT_VERSION, "--version before the verb is the tool's");
+    av = tav("add", "--version", 0, 0, 0);
+    h = cmdit_new("t");
+    cmdit_verb(h, "add", "");
+    assert(cmdit_dispatch_argv(h, tav_n, av) == CMDIT_OK && cmdit_verb_argc(h) == 2, "after it, the verb's");
+    av = tav("addx", 0, 0, 0, 0);
+    assert(cmdit_dispatch_argv(h, tav_n, av) == CMDIT_RESULT_ERR, "addx is not add");
+    assert(cmdit_error(h) == CMDIT_ERR_UNKNOWN_VERB, "but an unknown command");
+    av = tav("ad", 0, 0, 0, 0);
+    assert(cmdit_dispatch_argv(h, tav_n, av) == CMDIT_RESULT_ERR, "nor is ad");
+    av = tav("-", 0, 0, 0, 0);
+    cmdit_dispatch_argv(h, tav_n, av);
+    assert(cmdit_error(h) == CMDIT_ERR_UNKNOWN_VERB, "a lone - is a word, not a flag");
+    h = cmdit_new("t");
+    var r = cmdit_str(h, 0, "root", "/d", "");
+    cmdit_verb(h, "run", "");
+    av = tav("run", "--", "cmd", "--root", "/x");
+    assert(cmdit_dispatch_argv(h, tav_n, av) == CMDIT_OK && cmdit_verb_argc(h) == 5, "run -- cmd --root /x");
+    assert(cstreq(cmdit_get_str(h, r), "/d") == 1, "a global after the -- is not applied");
+    # trailing_after 1: the payload's own first token is a flag.
+    h = cmdit_new("t");
+    r = cmdit_str(h, 0, "root", "/d", "");
+    cmdit_verb(h, "a0", "");
+    var x = cmdit_verb(h, "exec", "");
+    cmdit_verb_trailing_after(h, x, 1);
+    av = tav("exec", "c1", "--root", "/x", 0);
+    assert(cmdit_dispatch_argv(h, tav_n, av) == CMDIT_OK && cstreq(cmdit_get_str(h, r), "/d") == 1,
+      "exec c1 --root /x leaves the global alone");
+    var vh = cmdit_new("t exec");
+    assert(cmdit_parse_verb(vh, h) == CMDIT_OK && cmdit_positional_count(vh) == 3, "and the verb gets all three words");
+    # trailing_after 0: everything after the verb.
+    h = cmdit_new("t");
+    r = cmdit_str(h, 0, "root", "/d", "");
+    x = cmdit_verb(h, "sh", "");
+    cmdit_verb_trailing_after(h, x, 0);
+    av = tav("sh", "--root", "/x", "-l", 0);
+    assert(cmdit_dispatch_argv(h, tav_n, av) == CMDIT_OK && cstreq(cmdit_get_str(h, r), "/d") == 1, "sh --root /x -l");
+    vh = cmdit_new("t sh");
+    assert(cmdit_parse_verb(vh, h) == CMDIT_OK && cmdit_positional_count(vh) == 3, "with nothing before the payload");
+    h = cmdit_new("t");
+    cmdit_verb(h, "add", "");
+    av = tav("x", "add", 0, 0, 0);
+    store64(av + 8, 0);
+    assert(cmdit_dispatch_argv(h, 3, av) == CMDIT_OK && cmdit_verb_matched(h) == 0, "a NULL token is skipped");
+    # cmdit_parse_verb finalizes the verb's handle.
+    av = tav("add", 0, 0, 0, 0);
+    cmdit_dispatch_argv(h, tav_n, av);
+    vh = cmdit_new("t add");
+    cmdit_required(vh, cmdit_str(vh, 0, "name", 0, ""));
+    assert(cmdit_parse_verb(vh, h) == CMDIT_RESULT_ERR, "a verb's own required flag is enforced");
+    assert(cmdit_error(vh) == CMDIT_ERR_REQUIRED_MISSING, "by name");
+    # A handle dispatched twice: the help handed to the first verb excuses only that one.
+    h = cmdit_new("t");
+    cmdit_required(h, cmdit_str(h, 0, "root", 0, ""));
+    cmdit_verb(h, "add", "");
+    av = tav("add", "--help", 0, 0, 0);
+    cmdit_dispatch_argv(h, tav_n, av);
+    assert(cmdit_finalize(h) == CMDIT_OK, "add --help needs no --root");
+    av = tav("add", 0, 0, 0, 0);
+    cmdit_dispatch_argv(h, tav_n, av);
+    assert(cmdit_finalize(h) == CMDIT_RESULT_ERR, "add, dispatched next on the same handle, does");
+    # The verb table's edges.
+    h = cmdit_new("t");
+    var i = 0;
+    while (i < 128) { cmdit_verb(h, "v", ""); i = i + 1; }
+    assert(cmdit_verb_alias(h, 0, "w") == 0 - 1, "an alias on a full table is refused");
+    h = cmdit_new("t");
+    cmdit_verb(h, "a", "ha");
+    cmdit_verb(h, 0, "nameless");
+    cmdit_verb(h, "b", "hb");
+    assert(cmdit_verb_help_at(h, 0 - 1) == 0 && cmdit_verb_help_at(h, 3) == 0, "help_at outside the table is 0");
+    assert(cmdit_verb_is_hidden(h, 0 - 1) == 0 && cmdit_verb_is_hidden(h, 3) == 0, "is_hidden too");
+    assert(cmdit_verb_is_hidden(0, 0) == 0, "and on a 0 handle");
+    av = tav("b", 0, 0, 0, 0);
+    assert(cmdit_dispatch_argv(h, tav_n, av) == CMDIT_OK && cmdit_verb_matched(h) == 2,
+      "a row with no name is passed over");
+    assert(cmdit_basename(0) == 0 && load8(cmdit_basename("/usr/bin/")) == 0, "basename: 0, and a trailing slash");
+    return 0;
+}
+
+# 1.5.3 the generated help, whole, and the error lines no group compared
+fn g136_1_5_3_rendered_text(): i64 {
+    test_group("1.5.3 the generated help, whole");
+    var h = cmdit_new("tool");
+    cmdit_bool(h, 118, "verbose", "be verbose");
+    cmdit_metavar(h, cmdit_str(h, 111, "out", "out.txt", "output path"), "FILE");
+    cmdit_range(h, cmdit_int(h, 110, "num", 5, 0), 1, 9);
+    cmdit_enum(h, 0, "color", "auto", "auto|always", "when");
+    cmdit_metavar(h, cmdit_enum(h, 0, "mode", 0, "a|b", ""), "MODE");
+    cmdit_repeat(h, 72, "header", "extra");
+    cmdit_required(h, cmdit_str(h, 0, "handle", 0, "who"));
+    cmdit_metavar(h, cmdit_bool(h, 121, 0, "yes"), "NO");
+    cmdit_long_alias(h, cmdit_bool(h, 122, 0, "zed"), "zed");
+    var rm = cmdit_verb(h, "remove", "remove it");
+    cmdit_verb_alias(h, rm, "rm");
+    cmdit_verb(h, 0, "nameless");
+    var b = alloc(8192);
+    var want = alloc(4096);
+    store8(want, 0);
+    cat_cstr(want, "Usage: tool [options] [args]\n\nOptions:\n  -h, --help\tshow this help and exit\n");
+    cat_cstr(want, "  -V, --version\tprint version and exit\n  -v, --verbose\tbe verbose\n");
+    cat_cstr(want, "  -o, --out <FILE>\toutput path (default: out.txt)\n  -n, --num <int>\n");
+    cat_cstr(want, "      --color <auto|always>\twhen (default: auto)\n      --mode <MODE>\t\n");
+    cat_cstr(want, "  -H, --header <str>...\textra\n      --handle <str>\twho (required)\n");
+    cat_cstr(want, "  -y\tyes\n  -z, --zed\tzed\n\nCommands:\n  remove\tremove it\n  \tnameless\n");
+    var av = tav("--out=real", 0, 0, 0, 0);
+    cmdit_parse_argv(h, tav_n, av);
+    capture_help(h, b, 8192);
+    assert(cstreq(b, want) == 1, "every kind of row; the default shown is the registered one, not --out's");
+    h = cmdit_new(0);
+    capture_help(h, b, 8192);
+    assert(contains(b, "Usage:  [options]") == 1, "no program name yet");
+    capture_version(h, "1.0", b, 8192);
+    assert(cstreq(b, "1.0\n") == 1, "a version line without one");
+
+    test_group("1.5.3 the error lines no group compared");
+    h = cmdit_new("t");
+    cmdit_int(h, 99, 0, 1, "");
+    av = tav("-c", "x", 0, 0, 0);
+    cmdit_parse_argv(h, tav_n, av);
+    capture_print_error(h, b, 8192);
+    assert(cstreq(b, "t: -c: invalid integer value 'x'\n") == 1, "a flag with only a letter");
+    h = cmdit_new("t");
+    cmdit_required(h, cmdit_str(h, 0, "handle", 0, ""));
+    av = tav(0, 0, 0, 0, 0);
+    cmdit_parse_argv(h, tav_n, av);
+    cmdit_finalize(h);
+    capture_print_error(h, b, 8192);
+    assert(cstreq(b, "t: --handle: required flag missing\n") == 1, "a required flag");
+    h = cmdit_new("t");
+    cmdit_require_positionals(h, 1);
+    capture_print_error(h, b, 8192);
+    assert(cstreq(b, "t: missing required argument\n") == 1, "a missing argument");
+    cmdit_require_positionals_max(h, 0 - 1);
+    capture_print_error(h, b, 8192);
+    assert(cstreq(b, "t: too many arguments\n") == 1, "too many, with none to name");
+    store64(h + _CMDIT_H_ERR, 99);
+    capture_print_error(h, b, 8192);
+    assert(cstreq(b, "t: argument error\n") == 1, "a code it does not know");
+    return 0;
+}
+
+# 1.5.3 completions: the alphabets, the return codes and the smaller rows
+fn g137_1_5_3_completion_edges(): i64 {
+    test_group("1.5.3 completions: the alphabets, the return codes and the smaller rows");
+    var b = alloc(16384);
+    var o = alloc(1024);
+    var bad = 0;
+    var c = 0;
+    while (c < 256) {
+        var w = 0;
+        if (c >= 48 && c <= 57) { w = 1; }
+        if (c >= 65 && c <= 90) { w = 1; }
+        if (c >= 97 && c <= 122) { w = 1; }
+        if (_cmdit_is_alnum(c) != w) { bad = bad + 1; }
+        c = c + 1;
+    }
+    assert(bad == 0, "a short letter is one of [A-Za-z0-9], over all 256 bytes");
+    var h = cmdit_new("a-b$c.d9");
+    cmdit_verb(h, "run", "");
+    cmdit_verb(h, "", "empty");
+    capture_completions(h, "bash", b, 16384);
+    assert(contains(b, "\n_a_b_c_d9_complete() {\n") == 1, "the function name is an identifier");
+    assert(contains(b, "local verbs='run'\n") == 1, "an empty verb name is dropped");
+    h = cmdit_new(0);
+    cmdit_verb(h, "run", "");
+    capture_completions(h, "bash", b, 16384);
+    assert(contains(b, "complete -F _prog_complete prog\n") == 1, "no program name is prog");
+    var flat = cmdit_new("t");
+    cmdit_bool(flat, 0, "x", 0);
+    cap_open(1);
+    var r = cmdit_completions(h, "bash") + cmdit_completions(h, "zsh") + cmdit_completions(h, "fish");
+    var rf = cmdit_completions(flat, "bash") + cmdit_completions(flat, "zsh") + cmdit_completions(flat, "fish");
+    cap_close(1, b, 16384);
+    assert(r == 0 && rf == 0, "0 for every shell, with verbs and without");
+    h = cmdit_new("t");
+    var rm = cmdit_verb(h, "remove", 0);
+    cmdit_verb_alias(h, rm, "rm");
+    capture_completions(h, "zsh", b, 16384);
+    assert(contains(b, "    verbs=(\n        'remove:'\n    )\n") == 1, "zsh: one row per verb, none for an alias");
+    capture_completions(h, "fish", b, 16384);
+    assert(contains(b, " -n __fish_use_subcommand -a 'remove'\n") == 1, "fish: no help, no -d");
+    assert(contains(b, "'rm'") == 0, "fish: and no line for an alias");
+    capture_completions(flat, "fish", b, 16384);
+    assert(contains(b, "complete -c t -l x\n") == 1, "fish: a flag with no help");
+    capture_completions(flat, "zsh", b, 16384);
+    assert(contains(b, "        '--x' \\\n") == 1, "zsh: a flag with no help");
+    capture_completions(flat, "bash", b, 16384);
+    if (run_bash(b, "complete -p t\n", o, 1024) >= 0) {
+        assert(cstreq(o, "complete -F _t_complete t\n") == 1, "bash, run: the script registers its function");
+    }
+    return 0;
+}
+
+# 1.5.3 what a refused allocation does, at each place that asks for memory
+fn g138_1_5_3_refused_memory(): i64 {
+    test_group("1.5.3 what a refused allocation does, at each place that asks for memory");
+    # ALLOC_MAX is the stdlib's own limit: a request above it is refused, as an
+    # exhausted heap refuses one.
+    var full = ALLOC_MAX;
+    ALLOC_MAX = 100;
+    var h0 = cmdit_new("t");
+    ALLOC_MAX = _CMDIT_POS_INIT * 8;                              # the flag table alone is larger
+    var h1 = cmdit_new("t");
+    ALLOC_MAX = full;
+    assert(h0 == 0 && h1 == 0, "cmdit_new: 0, whether the context or only the flag table is refused");
+    var av = alloc(200 * 8);
+    store64(av, "t");
+    var i = 1;
+    while (i < 200) { store64(av + i * 8, "x"); i = i + 1; }
+    var h = cmdit_new("t");
+    ALLOC_MAX = 1000;
+    var r = cmdit_parse_argv(h, 200, av);
+    ALLOC_MAX = full;
+    assert(r == CMDIT_RESULT_ERR && cmdit_error(h) == CMDIT_ERR_NOMEM, "more positionals than fit: NOMEM");
+    h = cmdit_new("t");
+    var rp = cmdit_repeat(h, 72, "header", "");
+    av = tav("-H", "v", 0, 0, 0);
+    ALLOC_MAX = 8;
+    r = cmdit_parse_argv(h, tav_n, av);
+    ALLOC_MAX = full;
+    assert(r == CMDIT_RESULT_ERR && cmdit_error(h) == CMDIT_ERR_NOMEM, "a repeat list that cannot start: NOMEM");
+    assert(cmdit_err_flag(h) == rp && cmdit_repeat_count(h, rp) == 0, "naming the flag, with nothing in it");
+    h = cmdit_new("t");
+    cmdit_verb(h, "add", "");
+    av = tav("add", 0, 0, 0, 0);
+    ALLOC_MAX = 8;
+    r = cmdit_dispatch_argv(h, tav_n, av);
+    ALLOC_MAX = full;
+    assert(r == CMDIT_RESULT_ERR && cmdit_error(h) == CMDIT_ERR_NOMEM, "a dispatch without room for the slice: NOMEM");
+    assert(cmdit_verb_matched(h) == 0 - 1, "and no verb");
+    return 0;
+}
+
+# --- 1.5.3: cmdit_parse and cmdit_dispatch on a real command line ---------------------
+# They read the process's own argv and environment, which are fixed at exec. So the suite
+# runs itself again, as /proc/self/exe, with an argv[0] that starts with '@'; main sends
+# that process here. argv[0] is `@p` for cmdit_parse or `@d` for cmdit_dispatch, and a
+# third byte `r` makes --handle required. The child prints what it understood.
+
+# "<name><value> " on stdout.
+fn rx_int(name, v): i64 {
+    sys_write(1, name, strlen(name));
+    fmt_int(v);
+    sys_write(1, " ", 1);
+    return 0;
+}
+
+# The re-executed child.
+fn rx_child(mode, req): i64 {
+    var h = cmdit_new("t");
+    var c = cmdit_int(h, 99, "count", 1, "");
+    var n = cmdit_int(h, 0, "n", 5, "");
+    cmdit_range(h, n, 1, 10);
+    var e = cmdit_enum(h, 0, "when", "auto", "auto|always", "");
+    var s = cmdit_str(h, 0, "s", "DEF", "");
+    var b = cmdit_bool(h, 0, "b", "");
+    cmdit_env(h, n, "RX_N");
+    cmdit_env(h, e, "RX_E");
+    cmdit_env(h, s, "RX_S");
+    cmdit_env(h, b, "RX_B");
+    var q = cmdit_str(h, 0, "handle", 0, "");
+    if (req == 1) { cmdit_required(h, q); }
+    cmdit_verb(h, "go", "");
+    var r = 0;
+    if (mode == 100) { r = cmdit_dispatch(h); } else { r = cmdit_parse(h); }
+    rx_int("r=", r);
+    rx_int("err=", cmdit_error(h));
+    rx_int("argc=", cmdit_raw_argc(h));
+    rx_int("count=", cmdit_get_int(h, c));
+    rx_int("pos=", cmdit_positional_count(h));
+    rx_int("verb=", cmdit_verb_matched(h));
+    rx_int("n=", cmdit_get_int(h, n) * 10 + cmdit_seen(h, n));
+    rx_int("e=", cmdit_get_enum(h, e) * 10 + cmdit_seen(h, e));
+    rx_int("s=", load8(cmdit_get_str(h, s)) * 10 + cmdit_seen(h, s));
+    rx_int("b=", cmdit_get_bool(h, b) * 10 + cmdit_seen(h, b));
+    return 0;
+}
+
+# Run the suite's own binary with argv `av` and environment `ev` (both NULL-terminated).
+# `big` = 1 raises the stack limit first, which the kernel's limit on argv follows.
+# The child's stdout lands in `out`. Returns its wait status, 0 when it ended well, or -1
+# when it could not be run: the exec was refused, or an emulator in between (aarch64 under
+# binfmt_misc) put the binary's path in argv[0]. The variable added here tells the child
+# to say so; without it that child ran the whole suite, which ran itself again.
+fn rx_run(av, ev, big, out, cap): i64 {
+    var cev[64];
+    var k = 0;
+    while (load64(ev + k * 8) != 0) { store64(&cev + k * 8, load64(ev + k * 8)); k = k + 1; }
+    store64(&cev + k * 8, "CMDIT_TEST_REEXEC=1");
+    store64(&cev + (k + 1) * 8, 0);
+    if (cap_open(1) != 0) { return 0 - 1; }
+    var pid = sys_fork();
+    if (pid == 0) {
+        if (big == 1) {
+            var rl[16];                              # struct rlimit: 64 MiB, soft and hard
+            store64(&rl, 67108864);
+            store64(&rl + 8, 67108864);
+            var nr = 160;                            # setrlimit
+            #ifdef CYRIUS_ARCH_AARCH64
+            nr = 164;
+            #endif
+            syscall(nr, 3, &rl);                     # RLIMIT_STACK
+        }
+        sys_execve("/proc/self/exe", av, &cev);
+        sys_exit(99);
+    }
+    var st[8];
+    store64(&st, 0);
+    if (pid > 0) { sys_waitpid(pid, &st, 0); }
+    cap_close(1, out, cap);
+    if (pid < 0 || load32(&st) == 99 * 256) { return 0 - 1; }
+    return load32(&st);
+}
+
+# 1.5.3 a write that a signal cuts short goes on where it stopped
+fn g141_1_5_3_short_write(): i64 {
+    test_group("1.5.3 a write that a signal cuts short goes on where it stopped");
+    # A pipe takes less than this in one write. Stopping the blocked writer makes the
+    # kernel return the count so far, and continuing it lets cmdit write the rest.
+    var n = 200000;
+    var ver = alloc(n + 1);
+    var i = 0;
+    while (i < n) { store8(ver + i, 97 + i % 23); i = i + 1; }
+    store8(ver + n, 0);
+    var p[8];
+    if (sys_pipe(&p) != 0) { return 0; }
+    var pid = sys_fork();
+    if (pid == 0) {
+        sys_dup2(load32(&p + 4), 1);
+        var h = cmdit_new("t");
+        cmdit_version(h, ver);
+        sys_exit(0);
+    }
+    sys_close(load32(&p + 4));
+    # Blocked when the bytes waiting in the pipe (FIONREAD) stop growing.
+    var nap = 35;                                    # nanosleep: no wrapper on every pin
+    #ifdef CYRIUS_ARCH_AARCH64
+    nap = 101;
+    #endif
+    var held = 0;
+    var last = 0 - 1;
+    var tries = 0;
+    while (tries < 500 && (held == 0 || held != last)) {
+        tries = tries + 1;
+        last = held;
+        var ts[16];
+        store64(&ts, 0);
+        store64(&ts + 8, 20000000);
+        syscall(nap, &ts, 0);
+        var k[8];
+        store64(&k, 0);
+        syscall(SYS_IOCTL, load32(&p), 0x541B, &k);
+        held = load32(&k);
+    }
+    sys_kill(pid, 19);                               # SIGSTOP
+    sys_kill(pid, 18);                               # SIGCONT
+    var got = alloc(n + 64);
+    var m = 0;
+    var r = 1;
+    while (r > 0) {
+        r = sys_read(load32(&p), got + m, n + 64 - m);
+        if (r > 0) { m = m + r; }
+    }
+    sys_close(load32(&p));
+    sys_waitpid(pid, 0, 0);
+    assert_eq(m, n + 3, "every byte arrives: the name, the text and the newline");
+    store8(got + m - 1, 0);
+    assert(streq(got + 2, ver) == 1, "and in order");
+    return 0;
+}
+
+# 1.5.3 cmdit_parse and cmdit_dispatch read the real command line and finalize
+fn g139_1_5_3_real_command_line(): i64 {
+    test_group("1.5.3 cmdit_parse and cmdit_dispatch read the real command line and finalize");
+    var o = alloc(1024);
+    var ev[8];
+    store64(&ev, 0);
+    var rest = " n=50 e=0 s=680 b=0 ";                 # every default, nothing seen
+    var av = tav("--count", "7", "file", 0, 0);
+    store64(av, "@p");
+    var st = rx_run(av, &ev, 0, o, 1024);
+    if (st < 0) {
+        println("  (skipped: this process cannot run itself again)");
+        return 0;
+    }
+    assert_eq(st, 0, "the child ended normally");
+    assert(cstreq(o, cat2("r=0 err=0 argc=4 count=7 pos=1 verb=-1", rest)) == 1, "parse: applied, and argc is argv's");
+    av = tav(0, 0, 0, 0, 0);
+    store64(av, "@pr");
+    rx_run(av, &ev, 0, o, 1024);
+    assert(cstreq(o, cat2("r=-1 err=5 argc=1 count=1 pos=0 verb=-1", rest)) == 1, "parse: a required flag is enforced");
+    av = tav("--help", 0, 0, 0, 0);
+    store64(av, "@pr");
+    rx_run(av, &ev, 0, o, 1024);
+    assert(cstreq(o, cat2("r=2 err=0 argc=2 count=1 pos=0 verb=-1", rest)) == 1, "parse: but --help comes first");
+    av = tav("--nope", 0, 0, 0, 0);
+    store64(av, "@p");
+    rx_run(av, &ev, 0, o, 1024);
+    assert(cstreq(o, cat2("r=-1 err=1 argc=2 count=1 pos=0 verb=-1", rest)) == 1, "parse: an error comes back");
+    av = tav("go", "--count", "7", 0, 0);
+    store64(av, "@d");
+    rx_run(av, &ev, 0, o, 1024);
+    assert(cstreq(o, cat2("r=0 err=0 argc=4 count=7 pos=0 verb=0", rest)) == 1, "dispatch: applied");
+    av = tav("go", 0, 0, 0, 0);
+    store64(av, "@dr");
+    rx_run(av, &ev, 0, o, 1024);
+    assert(cstreq(o, cat2("r=-1 err=5 argc=2 count=1 pos=0 verb=0", rest)) == 1,
+      "dispatch: a required flag is enforced");
+    av = tav("--help", 0, 0, 0, 0);
+    store64(av, "@dr");
+    rx_run(av, &ev, 0, o, 1024);
+    assert(cstreq(o, cat2("r=2 err=0 argc=2 count=1 pos=0 verb=-1", rest)) == 1, "dispatch: but --help comes first");
+    av = tav("nope", 0, 0, 0, 0);
+    store64(av, "@d");
+    rx_run(av, &ev, 0, o, 1024);
+    assert(cstreq(o, cat2("r=-1 err=8 argc=2 count=1 pos=0 verb=-1", rest)) == 1, "dispatch: an error comes back");
+
+    test_group("1.5.3 a command line of exactly 2 MiB is refused, one byte less is read");
+    # "@p\0", 20 arguments of 100,000 bytes and a NUL, and one more to make up the length.
+    var bv = alloc(24 * 8);
+    var a100 = alloc(100001);
+    memset(a100, 97, 100000);
+    store8(a100 + 100000, 0);
+    var i = 1;
+    while (i <= 20) { store64(bv + i * 8, a100); i = i + 1; }
+    var ln = 2097152 - 3 - 20 * 100001 - 1;
+    var last = alloc(ln + 1);
+    memset(last, 97, ln);
+    store8(last + ln, 0);
+    store64(bv + 21 * 8, last);
+    store64(bv + 22 * 8, 0);
+    store64(bv, "@p");
+    st = rx_run(bv, &ev, 1, o, 1024);
+    if (st < 0) {
+        println("  (skipped: the stack limit cannot be raised for a 2 MiB command line)");
+        return 0;
+    }
+    assert_eq(st, 0, "the child ended normally");
+    assert(cstreq(o, cat2("r=-1 err=13 argc=0 count=1 pos=0 verb=-1", rest)) == 1, "parse: refused");
+    store64(bv, "@d");
+    rx_run(bv, &ev, 1, o, 1024);
+    assert(cstreq(o, cat2("r=-1 err=13 argc=0 count=1 pos=0 verb=-1", rest)) == 1, "dispatch: refused");
+    store64(bv, "@p");
+    store8(last + ln - 1, 0);
+    rx_run(bv, &ev, 1, o, 1024);
+    assert(cstreq(o, cat2("r=0 err=0 argc=22 count=1 pos=21 verb=-1", rest)) == 1, "one byte less: read whole");
+    return 0;
+}
+
+# 1.5.3 the environment fallback, from a real environment
+fn g140_1_5_3_real_environment(): i64 {
+    test_group("1.5.3 the environment fallback, from a real environment");
+    var o = alloc(1024);
+    var ev = alloc(6 * 8);
+    store64(ev, "RX_N=7"); store64(ev + 8, "RX_E=always"); store64(ev + 16, "RX_S=");
+    store64(ev + 24, "RX_B="); store64(ev + 32, 0);
+    var av = tav(0, 0, 0, 0, 0);
+    store64(av, "@p");
+    var st = rx_run(av, ev, 0, o, 1024);
+    if (st < 0) {
+        println("  (skipped: this process cannot run itself again)");
+        return 0;
+    }
+    assert_eq(st, 0, "the child ended normally");
+    assert(contains(o, " n=71 e=11 ") == 1, "an int in range and a choice apply, and count as given");
+    assert(contains(o, " s=680 ") == 1, "a variable set to nothing leaves a str at its default");
+    assert(contains(o, " b=11 ") == 1, "and turns a bool on");
+    store64(ev, "RX_N=99"); store64(ev + 8, "RX_E=purple"); store64(ev + 16, "RX_S=x");
+    rx_run(av, ev, 0, o, 1024);
+    assert(contains(o, "r=0 err=0 ") == 1, "a bad value is no error");
+    assert(contains(o, " n=50 e=0 s=1201 b=11 ") == 1, "it leaves the default, and the flags after it still apply");
+    av = tav("--n=3", "--s=y", 0, 0, 0);
+    store64(av, "@p");
+    store64(ev, "RX_N=7");
+    rx_run(av, ev, 0, o, 1024);
+    assert(contains(o, " n=31 ") == 1 && contains(o, " s=1211 ") == 1, "the command line wins");
+    av = tav("go", "--help", 0, 0, 0);
+    store64(av, "@d");
+    rx_run(av, ev, 0, o, 1024);
+    assert(contains(o, "r=0 err=0 ") == 1 && contains(o, " n=71 ") == 1, "and help for the verb still reads it");
+    return 0;
+}
 
 # Run every test group against the pure parse/dispatch cores and the renderers. 1.4.0:
 # each group is its own function, so a fixture name no longer has to be unique across
 # the whole suite (one shared main made every collision a build error).
 fn main() {
     alloc_init();
+    args_init();
+    var a0 = argv(0);
+    # Forget that read, so that every group and the child below still depend on cmdit
+    # making its own.
+    _args_base = 0;
+    _args_len = 0;
+    if (a0 != 0) {                                   # g139's child: see rx_child
+        if (load8(a0) == 64) {
+            var req = 0;
+            if (load8(a0 + 1) != 0) { if (load8(a0 + 2) == 114) { req = 1; } }
+            return rx_child(load8(a0 + 1), req);
+        }
+    }
+    var rx = getenv("CMDIT_TEST_REEXEC");
+    if (rx != 0) {                                   # run by rx_run, and argv[0] was lost
+        _cmdit_eprint("CMDIT_TEST_REEXEC is set: no tests run\n");
+        sys_exit(99);
+    }
     g001_parse_bool_int_str();
     g002_parse_key_value_attached();
     g003_parse_terminator_stops_flag();
@@ -4109,8 +5997,32 @@ fn main() {
     g116_1_5_1_escaper_c1();
     g117_1_5_1_continue_on_error();
     g118_1_5_1_verbless_completions();
+    g122_1_5_3_required_handoff();
+    g123_1_5_3_fd_minus_one();
+    g124_1_5_3_refused_registration();
+    g125_1_5_3_failed_dispatch_slice();
+    g126_1_5_3_error_names();
+    g127_1_5_3_used_memory();
+    g128_1_5_3_quoters();
+    g129_1_5_3_completion_name();
+    g130_1_5_3_verb_walk();
+    g131_1_5_3_fish_verb_slot();
+    g132_1_5_3_frozen_values();
+    g133_1_5_3_value_edges();
+    g134_1_5_3_token_edges();
+    g135_1_5_3_dispatch_rules();
+    g136_1_5_3_rendered_text();
+    g137_1_5_3_completion_edges();
+    g138_1_5_3_refused_memory();
+    g139_1_5_3_real_command_line();
+    g140_1_5_3_real_environment();
+    g141_1_5_3_short_write();
+    g119_1_5_3_heap_resets();                   # last: this one resets the heap
+    g120_1_5_3_wiped_args();
+    g121_1_5_3_argv_bridge();
     return assert_summary();
 }
 
 var exit_code = main();
-syscall(60, exit_code);
+if (exit_code > 255) { exit_code = 255; }            # 256 failures would exit 0
+sys_exit(exit_code);

@@ -4,6 +4,164 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.5.3] - 2026-12-24
+
+**A P(-1) audit and its repairs, on top of the fix it started from: a program can reset its
+heap and parse again.** No API change. The audit confirmed 67 findings and refuted one. Every
+defect it found in the library is fixed here, each with a test that failed first. The repairs
+themselves then went through five rounds of independent review and one by their author. The
+report is
+[docs/audit/2026-12-24-audit.md](docs/audit/2026-12-24-audit.md).
+
+**Update if your tool marks a global flag `cmdit_required`** (the first entry below), or if it
+offers completion scripts.
+
+### Fixed: the parser
+
+- **A required global flag could be skipped** (audit SEC-15, since 1.3.2). `tool ls --help` is let
+  past a missing required global so that it can show help. That went by the token's spelling,
+  so it also applied when the token was not help: the verb's own `-h`, the value of a verb's
+  flag (`post --text --help`), or a word of a forwarded command (`run make --help`). The verb
+  then ran without the flag, at exit 0. `cmdit_parse_verb` now checks again once the verb's
+  parse has succeeded, and returns `CMDIT_ERR_REQUIRED_MISSING` naming the global flag, on both
+  handles. It checks the handle it is given. A tool that parses the slice itself, or one with
+  nested verbs and a required flag on the outer handle, has to check `cmdit_seen` for it once
+  the verb's parse returns `CMDIT_OK`.
+- **A registration refused for lack of memory was forgotten** (SEC-16). The refused call returns
+  -1, but the parse went on without the flag: a required flag was not enforced and a default
+  read as 0. The next parse or dispatch on that handle is now `CMDIT_ERR_NOMEM`.
+- **After a dispatch that failed past the verb, the verb's slice was missing.**
+  `cmdit_verb_matched` named the verb, but `cmdit_verb_argv` was 0. It is now the verb's name
+  alone.
+- **An int flag with `cmdit_reject_flag_value` called a number past i64 a missing value.**
+  `--rows -99999999999999999999` is now `CMDIT_ERR_BAD_INT`. Under `cmdit_continue_on_error` that
+  token is consumed with its flag, as any bad int is, where it used to be read as a flag of
+  its own.
+- **An error line did not name a flag whose only name is its `cmdit_long_alias`.**
+
+### Fixed: heap resets and output
+
+- **A parse after `alloc_reset()` crashed, or silently dropped every argument** (SEC-17). 1.3.2
+  cached the argv pointer array for the whole process, in heap memory. After a reset the next
+  handle used the stale array: a crash if the program had allocated over it, and otherwise an
+  array of NULLs, which parse as no arguments at all and return `CMDIT_OK`. The array now
+  belongs to its handle.
+- **Output after `alloc_reset()` landed in the program's own memory** (SEC-17). 1.4.0's 4096-byte
+  output buffer was allocated on first use and kept for good. After a reset, or the reset of an
+  `alloc_push` scope (stdlib 6.7.19), cmdit went on writing its help, errors and version line
+  there, over whatever the program had since allocated. The buffer is now static storage.
+- **On a pin older than 6.7.19 the command line itself is on the heap**, where stdlib
+  `args_init` put it, so a reset wipes that too. cmdit keeps a checksum of it and reads the
+  command line again when it changed. A read that then fails is `CMDIT_ERR_ARGV`. stdlib
+  `getenv` has the same flaw on those pins, which cmdit cannot repair: after a reset, a
+  `cmdit_env` flag can read as unset, or take a value from what the program wrote there since.
+- **Text rendered to fd -1 came out on the next renderer's stream** (since 1.4.0). -1 is a program's
+  "no stream", and what a failed `open` returns on agnos (on Linux that is -errno, which was
+  never affected). It was also the output session's own "no stream", so `cmdit_help_fd(h, -1)`
+  left its text in the buffer. It is now written, and refused, at once.
+
+A program that parses, resets, allocates and parses again crashed with 1.5.2 on each of the
+eight toolchains tried, from 6.6.2 to 6.7.24. With 1.5.3 it runs clean on eleven, and on
+aarch64 under qemu. No consumer resets its heap around a cmdit call today.
+[Architecture note 003](docs/architecture/003-nothing-process-wide-lives-on-the-heap.md)
+records the rule.
+
+### Fixed: completion scripts
+
+All of it was run in real bash, zsh and fish. Regenerate installed scripts to get it.
+
+- **bash:** a global written `--root=/x`, or with a `:` or `@` in its value, was taken for the
+  verb, because readline splits words there; verbs and per-verb flags then stopped completing.
+- **fish:** a global value flag before the verb (`tool --root /x <TAB>`) hid every verb. A tool with
+  such a flag now gets its own `__fish_use_subcommand_<tool>` test. Other tools keep their
+  1.5.2 script byte for byte, unless the entry on `cmdit_stop_at_positional` below applies.
+- **zsh:** the script could not be sourced or used with `eval "$(tool completions zsh)"`: it printed
+  errors and registered nothing. It now registers itself, if `compinit` ran first, and still
+  works from `fpath`.
+- **zsh:** the function was named `_<tool>`, so the script of a tool called `tags` or `files`
+  replaced zsh's own helper and broke completion for every command. It is now `_cmdit_<tool>`.
+  On `fpath` the *file* name does the same harm: save such a tool's script under another name
+  (`_tags_tool`), which works, since the `#compdef` line names the command.
+- **bash and zsh:** after `--`, flags were still offered and a file named `-x` could not be
+  completed. In bash the verb's own flags are still offered after `tool -- run`, where the
+  parser takes them, and the globals no longer are.
+- **bash:** with the cursor inside a word, or in front of one, TAB glued a completion of the whole
+  word onto it. It now completes the part up to the cursor. A changed `IFS` no longer inserts
+  the whole verb list, and `set -e` no longer ends the shell when nothing matches.
+- **bash:** flags were offered inside values: `--root=--ro<TAB>`, `x:--ro<TAB>`. A verb or a flag is
+  now completed only where a word starts, and that is read from the command line itself. The
+  words bash passes are the same for `--root= run`, where `run` is the verb, and for
+  `--root=run`, where it is not.
+- **All three:** the separate value of a global value flag (`--root <TAB>`) completes files; it
+  used to offer the verbs. bash also completes `--root=<TAB>`.
+- **bash 3.2** (macOS ships it): `--color=<TAB>` offers the enum's choices, and `--root=<TAB>` files.
+  Neither offered anything. A file name with a blank went in as two arguments; the blank is
+  now escaped. Run in a 3.2.57 built for this.
+- **bash:** behind `sudo`, `nice` and the like, `--root=<TAB>` completes files too. Run with
+  bash-completion 2.11 and 2.19. Through any wrapper, an alias's included, a line now completes as it
+  does typed directly.
+- **All three:** a tool with no verbs that sets `cmdit_stop_at_positional` was still offered its
+  flags after its first operand, where the parser no longer takes them. Files are offered there.
+- **All three:** a lone `-` before the verb is a word to the parser, so no verb follows it. The
+  scripts went on offering the verbs. In fish this is repaired for a tool with a global value
+  flag; the others use fish's own test, which skips the `-`.
+- **All three:** with `cmdit_new(0)`, a tool run by path (`./build/tool`) named its script after the
+  path. It uses the base name.
+- **zsh:** a verb's help text lost its backslashes in the list.
+- Known limits: a `--` typed as a flag's value after the verb (`run --name -- <TAB>`) is taken for
+  the end of the flags. The bash script does not load in the POSIX mode of a bash older than
+  5.1, which has been so since 1.5.0.
+
+### Changed
+
+- **Faster** (user-space instructions against 1.5.2, same toolchain):
+  `cmdit_new` −80%, a verb handle −81%, registration −59%, a mixed parse −38%, repeated flags
+  −24%, help and error lines −12 to −19%. Flag lookup is unchanged and dispatch is +1%.
+  **Writing a verb tool's completion scripts costs 11% more**, because they are longer; a
+  verb-less tool's cost the same. A table entry is cleared when it is registered,
+  not the whole table when it is made; the verb lookup and the finalize checks walk a pointer;
+  output is copied a word at a time. No wall-clock numbers: the host was busy.
+- `cmdit_raw_argv(h)` is one array per handle; two handles used to return the same pointer.
+  The strings in it are still shared.
+- A program that writes into an argument string (to blank a password, say) and then parses
+  again with a new handle gets the original text back, not its edit: the checksum sees the
+  change and the command line is read again. Where it cannot be (an older pin, without
+  `/proc`), that second parse is `CMDIT_ERR_ARGV`.
+- **Windows:** the argv array is built in one pass there too. 15,000 arguments took 0.7 s of
+  CPU and now take 0.07 s (under Wine).
+- **Binary size:** the three demos grow 8 KB (smoke 153,552 → 161,512 B). With
+  `CYRIUS_DCE=1` smoke is unchanged at 38,368 B and the completions demo grows 3.8 KB.
+- The context grows 200 → 208 B (`CMDIT_CTX_SIZE`, informational).
+- Three private consolidations, output unchanged: one byte writer, one quoter behind all the
+  shell quoting, one attribute setter. A dead private function is gone.
+
+### Tests
+
+- **1086 → 1343 assertions.** The audit made 254 one-line changes to the source and the 1.5.2
+  suite noticed half. Of 637 now, it catches 605. Thirty-one of the others change nothing observable;
+  the last, the retry after an interrupted write, was checked from outside with ptrace. The new
+  groups pin the frozen numbers, run `cmdit_parse` and `cmdit_dispatch` on a real command line
+  and a real environment (the suite re-executes itself), compare the generated help whole,
+  run the bash and zsh scripts at each cursor position, refuse an allocation at each place that
+  asks for one, and cut a write short.
+- A shell the suite starts may use 10 s of CPU. A generated script that looped for ever used to
+  hang the suite, and went on using a core after the suite was killed. Now it fails its test.
+- The suite and the fuzz harness use the stdlib's syscall wrappers, so `cyrius test --aarch64`
+  and `cyrius fuzz --aarch64` run them; they used to die on raw x86-64 numbers.
+
+### Documentation and CI
+
+- **README's verb example ignored `cmdit_parse_verb`'s result**, so a tool copied from it ran the
+  verb on `add --help` and swallowed every verb-level error. Its version examples printed the
+  program name twice, and its dependency block pinned 1.0.0.
+- **Limits now written down:** one thread at a time, even with separate handles; which payload
+  boundaries hold back an outer handle's globals; a verb flag's separate value counts toward
+  `cmdit_verb_trailing_after`; an empty environment variable turns a bool on, which is not
+  what no-color.org says; `cmdit_get_str` returns no copy.
+- CI checks that `dist/` is current, runs the fuzz harness, and installs zsh, without which the
+  suite skips the zsh groups. The release workflow no longer
+  lists a binary it never built.
+
 ## [1.5.2] - 2026-12-24
 
 **Maintenance: toolchain `6.7.18` → `6.7.24` and a full vendored-stdlib refresh.**

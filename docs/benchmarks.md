@@ -29,6 +29,34 @@
 > because the host was saturated (load average 20–45). **No wall-clock numbers were taken**, so
 > the table below still wants a recapture on a quiet host. The per-bench counts are in the
 > CHANGELOG's 1.5.2 entry.
+>
+> **1.5.3 (same toolchain, 2026-12-24)**, user-space instructions per operation against 1.5.2.
+> Counters again, because other work kept using the host, so these are not times. In CPU cycles
+> (median of 15 interleaved rounds, load average 4) `cmdit_new` is −59%, a mixed parse −34%, help
+> −10%, an error line −11%, dispatch 0 to +1% and a verb tool's scripts +14%:
+>
+> | bench | 1.5.2 | 1.5.3 | |
+> |---|---|---|---|
+> | `cmdit_new_floor` | 6,088 | 1,243 | −80% |
+> | `verb_new_floor` | 8,562 | 1,640 | −81% |
+> | `setup_baseline` | 6,685 | 2,764 | −59% |
+> | `parse_argv_mixed` | 10,491 | 6,552 | −38% |
+> | `repeat_accumulate_32` | 19,371 | 14,808 | −24% |
+> | `get_enum_rewalk` | 919 | 919 | 0 |
+> | `dispatch_before_verb` | 1,741 | 1,752 | +1% |
+> | `dispatch_after_verb` | 1,839 | 1,850 | +1% |
+> | `flag_find_long` | 682 | 682 | 0 |
+> | `flag_find_long_36` | 2,148 | 2,148 | 0 |
+> | `help_fd_devnull` | 30,040 | 26,439 | −12% |
+> | `print_error_devnull` | 4,860 | 4,198 | −14% |
+> | `print_error_utf8_devnull` | 4,691 | 3,795 | −19% |
+> | `completions_devnull` | 161,197 | 179,701 | +11% |
+> | `completions_verbless_devnull` | 411,138 | 411,132 | 0 |
+>
+> Dispatch pays 11 instructions for asking whether a registration was refused (SEC-16) and for
+> publishing the verb slice as soon as the verb matches (COR-10). A verb tool's completion
+> scripts are longer than 1.5.2's (the bash one reads the command line itself), which costs
+> more than the faster output saves. They are written once, when they are installed.
 
 ## Method
 
